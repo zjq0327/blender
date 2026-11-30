@@ -320,6 +320,11 @@ class NODE_MT_shader_node_shader_base(node_add_menu.NodeMenu):
             "ShaderNodeBsdfTransparent",
             poll=object_material_shader_nodes_poll(context),
         )
+        self.node_operator(
+            layout,
+            "ShaderNodeBsdfZhuKnit",
+            poll=object_material_shader_nodes_poll(context) and cycles_shader_nodes_poll(context),
+        )
 
         layout.separator()
 

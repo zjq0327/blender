@@ -598,6 +598,9 @@ static ShaderNode *add_node(Scene *scene,
   else if (b_node.is_type("ShaderNodeBsdfDiffuse"_ustr)) {
     node = graph->create_node<DiffuseBsdfNode>();
   }
+  else if (b_node.is_type("ShaderNodeBsdfZhuKnit"_ustr)) {
+    node = graph->create_node<ZhuKnitBsdfNode>();
+  }
   else if (b_node.is_type("ShaderNodeSubsurfaceScattering"_ustr)) {
     SubsurfaceScatteringNode *subsurface = graph->create_node<SubsurfaceScatteringNode>();
 

@@ -2623,6 +2623,39 @@ void DiffuseBsdfNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_diffuse_bsdf");
 }
 
+/* Zhu Knit BSDF: Lambert reference closure. */
+
+NODE_DEFINE(ZhuKnitBsdfNode)
+{
+  NodeType *type = NodeType::add("zhu_knit_bsdf", create, NodeType::SHADER);
+
+  SOCKET_IN_COLOR(color, "Color", make_float3(0.8f, 0.8f, 0.8f));
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_OUT_CLOSURE(BSDF, "BSDF");
+
+  return type;
+}
+
+ZhuKnitBsdfNode::ZhuKnitBsdfNode() : BsdfNode(get_node_type())
+{
+  closure = CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID;
+}
+
+void ZhuKnitBsdfNode::compile(SVMCompiler &compiler)
+{
+  BsdfNode::compile(compiler,
+                    SVMNodeSimpleBsdfData{
+                        .normal_offset = compiler.input_link("Normal"),
+                    });
+}
+
+void ZhuKnitBsdfNode::compile(OSLCompiler &compiler)
+{
+  /* The reference model is Lambert; the OSL shader defaults to zero roughness. */
+  compiler.add(this, "node_diffuse_bsdf");
+}
+
 /* Disney principled BSDF Closure */
 NODE_DEFINE(PrincipledBsdfNode)
 {

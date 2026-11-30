@@ -26,6 +26,7 @@ set(SRC_KERNEL_CLOSURE_HEADERS
   closure/bsdf_ashikhmin_velvet.h
   closure/bsdf_burley.h
   closure/bsdf_diffuse.h
+  closure/bsdf_zhu_knit.h
   closure/bsdf_diffuse_ramp.h
   closure/bsdf_microfacet.h
   closure/bsdf_oren_nayar.h

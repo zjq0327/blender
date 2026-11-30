@@ -7,6 +7,7 @@
 // clang-format off
 #include "kernel/closure/bsdf_ashikhmin_velvet.h"
 #include "kernel/closure/bsdf_diffuse.h"
+#include "kernel/closure/bsdf_zhu_knit.h"
 #include "kernel/closure/bsdf_oren_nayar.h"
 #include "kernel/closure/bsdf_phong_ramp.h"
 #include "kernel/closure/bsdf_diffuse_ramp.h"
@@ -194,6 +195,11 @@ ccl_device_inline int bsdf_sample(KernelGlobals kg,
       *sampled_roughness = one_float2();
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
+      label = bsdf_zhu_knit_sample(sc, Ng, sd->wi, rand_xy, eval, wo, pdf);
+      *sampled_roughness = one_float2();
+      *eta = 1.0f;
+      break;
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:
       label = bsdf_oren_nayar_sample(
@@ -340,6 +346,7 @@ ccl_device_inline void bsdf_roughness_eta(const ccl_private ShaderClosure *sc,
 #endif
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
       *roughness = one_float2();
       *eta = 1.0f;
       break;
@@ -448,6 +455,7 @@ ccl_device_inline int bsdf_label(const KernelGlobals kg,
   int label;
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
     case CLOSURE_BSSRDF_BURLEY_ID:
     case CLOSURE_BSSRDF_RANDOM_WALK_ID:
     case CLOSURE_BSSRDF_RANDOM_WALK_SKIN_ID:
@@ -569,6 +577,9 @@ ccl_device_inline
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
       eval = bsdf_diffuse_eval(sc, sd->wi, wo, pdf);
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
+      eval = bsdf_zhu_knit_eval(sc, sd->wi, wo, pdf);
       break;
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:
