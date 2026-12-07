@@ -542,6 +542,18 @@ class DiffuseBsdfNode : public BsdfNode {
 class ZhuKnitBsdfNode : public BsdfNode {
  public:
   SHADER_NODE_CLASS(ZhuKnitBsdfNode)
+
+  NODE_SOCKET_API(float3, ply_normal)
+  NODE_SOCKET_API(float3, ply_tangent)
+  NODE_SOCKET_API(float, ply_weight)
+  NODE_SOCKET_API(float, twist)
+  NODE_SOCKET_API(float3, specular_color)
+  NODE_SOCKET_API(float3, diffuse_transmission_color)
+  NODE_SOCKET_API(float3, specular_transmission_color)
+  NODE_SOCKET_API(float, transmission_roughness)
+  NODE_SOCKET_API(float, roughness)
+  NODE_SOCKET_API(float, optical_depth)
+  NODE_SOCKET_API(float, coverage)
 };
 
 /* Disney principled BRDF */

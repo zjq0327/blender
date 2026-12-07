@@ -33,6 +33,11 @@ ccl_device_inline float bsdf_get_specular_roughness_squared(const ccl_private Sh
     return 0.0f;
   }
 
+  if (sc->type == CLOSURE_BSDF_ZHU_KNIT_GLOSSY_ID ||
+      sc->type == CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID) {
+    return sqr(((const ccl_private ZhuKnitGlossyBsdf *)sc)->alpha);
+  }
+
   if (CLOSURE_IS_BSDF_MICROFACET(sc->type)) {
     ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)sc;
     return bsdf->alpha_x * bsdf->alpha_y;
@@ -200,6 +205,21 @@ ccl_device_inline int bsdf_sample(KernelGlobals kg,
       *sampled_roughness = one_float2();
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_TRANSMISSION_ID:
+      label = bsdf_zhu_knit_sample<true>(sc, Ng, sd->wi, rand_xy, eval, wo, pdf);
+      *sampled_roughness = one_float2();
+      *eta = 1.0f;
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_ID:
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID: {
+      label = sc->type == CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID ?
+                  bsdf_zhu_knit_glossy_sample<true>(sc, Ng, sd->wi, rand_xy, eval, wo, pdf) :
+                  bsdf_zhu_knit_glossy_sample(sc, Ng, sd->wi, rand_xy, eval, wo, pdf);
+      const float alpha = ((const ccl_private ZhuKnitGlossyBsdf *)sc)->alpha;
+      *sampled_roughness = make_float2(alpha, alpha);
+      *eta = 1.0f;
+      break;
+    }
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:
       label = bsdf_oren_nayar_sample(
@@ -347,9 +367,17 @@ ccl_device_inline void bsdf_roughness_eta(const ccl_private ShaderClosure *sc,
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
     case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_TRANSMISSION_ID:
       *roughness = one_float2();
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_ID:
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID: {
+      const float alpha = ((const ccl_private ZhuKnitGlossyBsdf *)sc)->alpha;
+      *roughness = make_float2(alpha, alpha);
+      *eta = 1.0f;
+      break;
+    }
 #ifdef __SVM__
     case CLOSURE_BSDF_OREN_NAYAR_ID:
     case CLOSURE_BSDF_ROUGH_TRANSLUCENT_ID:
@@ -454,6 +482,15 @@ ccl_device_inline int bsdf_label(const KernelGlobals kg,
    * normal gives too much darkening otherwise. */
   int label;
   switch (sc->type) {
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_TRANSMISSION_ID:
+      label = LABEL_TRANSMIT | LABEL_DIFFUSE;
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID:
+      label = LABEL_TRANSMIT | LABEL_GLOSSY;
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_ID:
+      label = LABEL_REFLECT | LABEL_GLOSSY;
+      break;
     case CLOSURE_BSDF_DIFFUSE_ID:
     case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
     case CLOSURE_BSSRDF_BURLEY_ID:
@@ -579,7 +616,24 @@ ccl_device_inline
       eval = bsdf_diffuse_eval(sc, sd->wi, wo, pdf);
       break;
     case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
-      eval = bsdf_zhu_knit_eval(sc, sd->wi, wo, pdf);
+      if (dot(sd->Ng, wo) > 0.0f) {
+        eval = bsdf_zhu_knit_eval(sc, sd->wi, wo, pdf);
+      }
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_ID:
+      if (dot(sd->Ng, wo) > 0.0f) {
+        eval = bsdf_zhu_knit_glossy_eval(sc, sd->wi, wo, pdf);
+      }
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_TRANSMISSION_ID:
+      if (dot(sd->Ng, wo) < 0.0f) {
+        eval = bsdf_zhu_knit_eval<true>(sc, sd->wi, wo, pdf);
+      }
+      break;
+    case CLOSURE_BSDF_ZHU_KNIT_GLOSSY_TRANSMISSION_ID:
+      if (dot(sd->Ng, wo) < 0.0f) {
+        eval = bsdf_zhu_knit_glossy_eval<true>(sc, sd->wi, wo, pdf);
+      }
       break;
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:

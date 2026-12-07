@@ -2623,7 +2623,7 @@ void DiffuseBsdfNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_diffuse_bsdf");
 }
 
-/* Zhu Knit BSDF: Lambert reference closure. */
+/* Zhu Knit BSDF. */
 
 NODE_DEFINE(ZhuKnitBsdfNode)
 {
@@ -2631,6 +2631,26 @@ NODE_DEFINE(ZhuKnitBsdfNode)
 
   SOCKET_IN_COLOR(color, "Color", make_float3(0.8f, 0.8f, 0.8f));
   SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_NORMAL(ply_normal, "Ply Normal", zero_float3(), SocketType::SVM_INTERNAL);
+  SOCKET_IN_VECTOR(ply_tangent, "Ply Tangent", zero_float3(), SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(ply_weight, "Ply Weight", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(twist, "Twist", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_IN_COLOR(specular_color, "Specular Color", zero_float3(), SocketType::SVM_INTERNAL);
+  SOCKET_IN_COLOR(diffuse_transmission_color,
+                  "Diffuse Transmission Color",
+                  zero_float3(),
+                  SocketType::SVM_INTERNAL);
+  SOCKET_IN_COLOR(specular_transmission_color,
+                  "Specular Transmission Color",
+                  zero_float3(),
+                  SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(transmission_roughness,
+                  "Transmission Roughness",
+                  0.25f,
+                  SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(roughness, "Roughness", 0.25f, SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(optical_depth, "Optical Depth", 1.0f, SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(coverage, "Coverage", 1.0f, SocketType::SVM_INTERNAL);
   SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -2645,14 +2665,27 @@ ZhuKnitBsdfNode::ZhuKnitBsdfNode() : BsdfNode(get_node_type())
 void ZhuKnitBsdfNode::compile(SVMCompiler &compiler)
 {
   BsdfNode::compile(compiler,
-                    SVMNodeSimpleBsdfData{
+                    SVMNodeZhuKnitBsdfData{
+                        .specular_color = compiler.input_float3("Specular Color"),
+                        .diffuse_transmission_color = compiler.input_float3(
+                            "Diffuse Transmission Color"),
+                        .specular_transmission_color = compiler.input_float3(
+                            "Specular Transmission Color"),
+                        .transmission_roughness = compiler.input_float("Transmission Roughness"),
+                        .ply_normal = compiler.input_float3("Ply Normal"),
+                        .ply_tangent = compiler.input_float3("Ply Tangent"),
+                        .ply_weight = compiler.input_float("Ply Weight"),
+                        .twist = compiler.input_float("Twist"),
+                        .roughness = compiler.input_float("Roughness"),
+                        .optical_depth = compiler.input_float("Optical Depth"),
+                        .coverage = compiler.input_float("Coverage"),
                         .normal_offset = compiler.input_link("Normal"),
                     });
 }
 
 void ZhuKnitBsdfNode::compile(OSLCompiler &compiler)
 {
-  /* The reference model is Lambert; the OSL shader defaults to zero roughness. */
+  /* The Zhu Knit BSDF is implemented in SVM. */
   compiler.add(this, "node_diffuse_bsdf");
 }
 

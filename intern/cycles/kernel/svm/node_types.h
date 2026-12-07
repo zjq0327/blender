@@ -1031,6 +1031,25 @@ struct SVMNodeDiffuseBsdfData {
 static_assert(alignof(SVMNodeDiffuseBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodeDiffuseBsdfData) % sizeof(uint) == 0);
 
+/* Zhu knit BSDF with independently weighted reflection and transmission lobes. */
+struct SVMNodeZhuKnitBsdfData {
+  SVMInputFloat3 specular_color;
+  SVMInputFloat3 diffuse_transmission_color;
+  SVMInputFloat3 specular_transmission_color;
+  SVMInputFloat transmission_roughness;
+  SVMInputFloat3 ply_normal;
+  SVMInputFloat3 ply_tangent;
+  SVMInputFloat ply_weight;
+  SVMInputFloat twist;
+  SVMInputFloat roughness;
+  SVMInputFloat optical_depth;
+  SVMInputFloat coverage;
+  SVMStackOffset normal_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodeZhuKnitBsdfData) <= alignof(uint));
+static_assert(sizeof(SVMNodeZhuKnitBsdfData) % sizeof(uint) == 0);
+
 /* Toon BSDF. */
 struct SVMNodeToonBsdfData {
   SVMInputFloat size;

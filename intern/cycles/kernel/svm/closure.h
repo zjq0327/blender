@@ -45,8 +45,10 @@ ccl_device_inline int svm_node_closure_bsdf_skip(int offset, const uint type)
     case CLOSURE_BSDF_BURLEY_ID:
       offset += sizeof(SVMNodeDiffuseBsdfData) / sizeof(uint);
       break;
-    case CLOSURE_BSDF_SHEEN_ID:
     case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID:
+      offset += sizeof(SVMNodeZhuKnitBsdfData) / sizeof(uint);
+      break;
+    case CLOSURE_BSDF_SHEEN_ID:
     case CLOSURE_BSDF_ASHIKHMIN_VELVET_ID:
     case CLOSURE_BSDF_TRANSLUCENT_ID:
     case CLOSURE_BSDF_TRANSPARENT_ID:
@@ -525,10 +527,30 @@ ccl_device
       break;
     }
     case CLOSURE_BSDF_ZHU_KNIT_DIFFUSE_ID: {
-      const ccl_global SVMNodeSimpleBsdfData &data = svm_node_get<SVMNodeSimpleBsdfData>(kg,
-                                                                                         &offset);
-      const float3 N = stack_load_float3_default(stack, data.normal_offset, sd->N);
-      bsdf_zhu_knit_setup(sd, safe_normalize_fallback(N, sd->N), closure_weight * mix_weight);
+      const ccl_global SVMNodeZhuKnitBsdfData &data = svm_node_get<SVMNodeZhuKnitBsdfData>(
+          kg, &offset);
+      const float weight = saturatef(stack_load(stack, data.coverage)) * mix_weight;
+      const float3 N = safe_normalize_fallback(
+          stack_load_float3_default(stack, data.normal_offset, sd->N), sd->N);
+      const float3 N_ply = safe_normalize_fallback(stack_load(stack, data.ply_normal), N);
+      const float ply_weight = stack_load(stack, data.ply_weight);
+      const float3 T_ply = stack_load(stack, data.ply_tangent);
+      const float twist = stack_load(stack, data.twist);
+      const float depth = stack_load(stack, data.optical_depth);
+      bsdf_zhu_knit_setup(sd, N, closure_weight * weight, N_ply, ply_weight);
+      const Spectrum specular = rgb_to_spectrum(max(stack_load(stack, data.specular_color),
+                                                    zero_float3())) * weight;
+      bsdf_zhu_knit_glossy_setup(
+          sd, N, N_ply, T_ply, twist, stack_load(stack, data.roughness), depth, specular);
+
+      const Spectrum diffuse_transmission = rgb_to_spectrum(
+          max(stack_load(stack, data.diffuse_transmission_color), zero_float3())) * weight;
+      const Spectrum specular_transmission = rgb_to_spectrum(
+          max(stack_load(stack, data.specular_transmission_color), zero_float3())) * weight;
+      bsdf_zhu_knit_setup<true>(sd, N, diffuse_transmission, N_ply, ply_weight);
+      bsdf_zhu_knit_glossy_setup<true>(
+          sd, N, N_ply, T_ply, twist, stack_load(stack, data.transmission_roughness),
+          depth, specular_transmission);
       break;
     }
     case CLOSURE_BSDF_DIFFUSE_ID: {

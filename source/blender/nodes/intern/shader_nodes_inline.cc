@@ -1130,6 +1130,19 @@ class ShaderNodesInliner {
       /* The node can only be evaluated if all inputs values are known. */
       return;
     }
+    if ((dst_tree_.flag & NTREE_IS_GPU_SHADER_INTERNAL) &&
+        node->is_type("ShaderNodeBsdfZhuKnit"_ustr))
+    {
+      /* The Zhu Knit reference closure is Lambert. For Material Preview, emit the native GPU
+       * diffuse node so EEVEE can wire the closure weight, including inside Mix/Add Shader. */
+      bNode &diffuse = *this->add_node("ShaderNodeBsdfDiffuse"_ustr);
+      bNodeSocket &color = *bke::node_find_socket(diffuse, SOCK_IN, "Color"_ustr);
+      bNodeSocket *bsdf = bke::node_find_socket(diffuse, SOCK_OUT, "BSDF"_ustr);
+      this->set_input_socket_value(
+          *node, diffuse, color, value_by_socket_.lookup(node.input_socket(0)));
+      this->store_socket_value(socket, {LinkedSocketValue{&diffuse, bsdf}});
+      return;
+    }
     const bke::bNodeType &node_type = *node->typeinfo;
     if (node_type.build_multi_function && ensured_inputs.all_inputs_primitive) {
       /* Do constant folding. */
