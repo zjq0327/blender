@@ -2623,6 +2623,40 @@ void DiffuseBsdfNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_diffuse_bsdf");
 }
 
+/* Yarn BSDF Closure */
+
+NODE_DEFINE(YarnBsdfNode)
+{
+  NodeType *type = NodeType::add("yarn_bsdf", create, NodeType::SHADER);
+
+  SOCKET_IN_COLOR(color, "Color", make_float3(0.8f, 0.8f, 0.8f));
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
+
+  SOCKET_OUT_CLOSURE(BSDF, "BSDF");
+
+  return type;
+}
+
+YarnBsdfNode::YarnBsdfNode() : BsdfNode(get_node_type())
+{
+  closure = CLOSURE_BSDF_YARN_ID;
+}
+
+void YarnBsdfNode::compile(SVMCompiler &compiler)
+{
+  BsdfNode::compile(compiler,
+                    SVMNodeSimpleBsdfData{
+                        .normal_offset = compiler.input_link("Normal"),
+                    });
+}
+
+void YarnBsdfNode::compile(OSLCompiler &compiler)
+{
+  /* The OSL fallback uses the default zero roughness of node_diffuse_bsdf. */
+  compiler.add(this, "node_diffuse_bsdf");
+}
+
 /* Disney principled BSDF Closure */
 NODE_DEFINE(PrincipledBsdfNode)
 {

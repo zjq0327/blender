@@ -485,6 +485,8 @@ static bool ntree_weight_tree_tag_nodes(bNode *fromnode, bNode *tonode, void *us
   return to_node_from_weight_tree;
 }
 
+static bool closure_node_filter(const bNode *node);
+
 /* Invert evaluation order of the weight tree (add & mix closure nodes) to feed the closure nodes
  * with their respective weights. */
 static void ntree_shader_weight_tree_invert(bNodeTree *ntree, bNode *output_node)
@@ -671,35 +673,15 @@ static void ntree_shader_weight_tree_invert(bNodeTree *ntree, bNode *output_node
               }
               break;
             }
-            case SH_NODE_BACKGROUND:
-            case SH_NODE_BSDF_METALLIC:
-            case SH_NODE_BSDF_DIFFUSE:
-            case SH_NODE_BSDF_GLASS:
-            case SH_NODE_BSDF_GLOSSY:
-            case SH_NODE_BSDF_HAIR_PRINCIPLED:
-            case SH_NODE_BSDF_HAIR:
-            case SH_NODE_BSDF_PRINCIPLED:
-            case SH_NODE_BSDF_RAY_PORTAL:
-            case SH_NODE_BSDF_REFRACTION:
-            case SH_NODE_BSDF_TOON:
-            case SH_NODE_BSDF_TRANSLUCENT:
-            case SH_NODE_BSDF_TRANSPARENT:
-            case SH_NODE_BSDF_SHEEN:
-            case SH_NODE_EEVEE_SPECULAR:
-            case SH_NODE_EMISSION:
-            case SH_NODE_HOLDOUT:
-            case SH_NODE_SUBSURFACE_SCATTERING:
-            case SH_NODE_VOLUME_ABSORPTION:
-            case SH_NODE_VOLUME_PRINCIPLED:
-            case SH_NODE_VOLUME_SCATTER:
-            case SH_NODE_VOLUME_COEFFICIENTS:
+            default:
+              if (!closure_node_filter(fromnode)) {
+                fromsock = sock.link->fromsock;
+                break;
+              }
               fromsock = ntree_shader_node_find_input(fromnode, "Weight");
               if (fromsock->link) {
                 ntree_weight_tree_merge_weight(ntree, fromnode, fromsock, &tonode, &tosock);
               }
-              break;
-            default:
-              fromsock = sock.link->fromsock;
               break;
           }
 
@@ -757,7 +739,7 @@ static bool closure_node_filter(const bNode *node)
     case SH_NODE_VOLUME_COEFFICIENTS:
       return true;
     default:
-      return false;
+      return node->is_type("ShaderNodeBsdfYarn"_ustr);
   }
 }
 

@@ -47,6 +47,7 @@ ccl_device_inline int svm_node_closure_bsdf_skip(int offset, const uint type)
       break;
     case CLOSURE_BSDF_SHEEN_ID:
     case CLOSURE_BSDF_ASHIKHMIN_VELVET_ID:
+    case CLOSURE_BSDF_YARN_ID:
     case CLOSURE_BSDF_TRANSLUCENT_ID:
     case CLOSURE_BSDF_TRANSPARENT_ID:
       offset += sizeof(SVMNodeSimpleBsdfData) / sizeof(uint);
@@ -537,6 +538,13 @@ ccl_device
         const Spectrum color = saturate(rgb_to_spectrum(stack_load(stack, bsdf_data.color)));
         bsdf_oren_nayar_setup(sd, N, weight, roughness, color);
       }
+      break;
+    }
+    case CLOSURE_BSDF_YARN_ID: {
+      const ccl_global SVMNodeSimpleBsdfData &bsdf_data = svm_node_get<SVMNodeSimpleBsdfData>(
+          kg, &offset);
+      const float3 N = stack_load_float3_default(stack, bsdf_data.normal_offset, sd->N);
+      bsdf_yarn_setup(sd, safe_normalize_fallback(N, sd->N), closure_weight * mix_weight);
       break;
     }
     case CLOSURE_BSDF_TRANSLUCENT_ID: {

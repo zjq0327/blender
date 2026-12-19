@@ -34,6 +34,7 @@ set(SRC_KERNEL_CLOSURE_HEADERS
   closure/bsdf_sheen.h
   closure/bsdf_toon.h
   closure/bsdf_transparent.h
+  closure/bsdf_yarn.h
   closure/bsdf_util.h
   closure/bsdf_ashikhmin_shirley.h
   closure/bsdf_hair.h

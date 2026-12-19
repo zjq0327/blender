@@ -539,6 +539,15 @@ class DiffuseBsdfNode : public BsdfNode {
   NODE_SOCKET_API(float, roughness)
 };
 
+class YarnBsdfNode : public BsdfNode {
+ public:
+  SHADER_NODE_CLASS(YarnBsdfNode)
+  bool is_linear_operation() override
+  {
+    return true;
+  }
+};
+
 /* Disney principled BRDF */
 class PrincipledBsdfNode : public BsdfBaseNode {
  public:

@@ -14,6 +14,7 @@
 #include "kernel/closure/bsdf_burley.h"
 #include "kernel/closure/bsdf_sheen.h"
 #include "kernel/closure/bsdf_transparent.h"
+#include "kernel/closure/bsdf_yarn.h"
 #include "kernel/closure/bsdf_ray_portal.h"
 #include "kernel/closure/bsdf_ashikhmin_shirley.h"
 #include "kernel/closure/bsdf_toon.h"
@@ -194,6 +195,11 @@ ccl_device_inline int bsdf_sample(KernelGlobals kg,
       *sampled_roughness = one_float2();
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_YARN_ID:
+      label = bsdf_yarn_sample(sc, Ng, sd->wi, rand_xy, eval, wo, pdf);
+      *sampled_roughness = one_float2();
+      *eta = 1.0f;
+      break;
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:
       label = bsdf_oren_nayar_sample(
@@ -340,6 +346,7 @@ ccl_device_inline void bsdf_roughness_eta(const ccl_private ShaderClosure *sc,
 #endif
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
+    case CLOSURE_BSDF_YARN_ID:
       *roughness = one_float2();
       *eta = 1.0f;
       break;
@@ -448,6 +455,7 @@ ccl_device_inline int bsdf_label(const KernelGlobals kg,
   int label;
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
+    case CLOSURE_BSDF_YARN_ID:
     case CLOSURE_BSSRDF_BURLEY_ID:
     case CLOSURE_BSSRDF_RANDOM_WALK_ID:
     case CLOSURE_BSSRDF_RANDOM_WALK_SKIN_ID:
@@ -569,6 +577,9 @@ ccl_device_inline
   switch (sc->type) {
     case CLOSURE_BSDF_DIFFUSE_ID:
       eval = bsdf_diffuse_eval(sc, sd->wi, wo, pdf);
+      break;
+    case CLOSURE_BSDF_YARN_ID:
+      eval = bsdf_yarn_eval(sc, sd->wi, wo, pdf);
       break;
 #if defined(__SVM__) || defined(__OSL__)
     case CLOSURE_BSDF_OREN_NAYAR_ID:
