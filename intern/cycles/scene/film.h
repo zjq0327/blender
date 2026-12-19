@@ -60,6 +60,7 @@ class Film : public Node {
   bool prev_have_uv_pass = false;
   bool prev_have_motion_pass = false;
   bool prev_have_ao_pass = false;
+  bool prev_have_yarn_pass = false;
 
  public:
   Film();
@@ -72,6 +73,7 @@ class Film : public Node {
   void device_free(Device *device, DeviceScene *dscene, Scene *scene);
 
   int get_aov_offset(Scene *scene, string name, bool &is_color);
+  static bool has_yarn_pass(const Scene *scene);
 
   bool update_lightgroups(Scene *scene);
 

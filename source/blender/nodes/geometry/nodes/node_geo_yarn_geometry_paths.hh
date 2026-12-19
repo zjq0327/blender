@@ -1,0 +1,361 @@
+/* SPDX-FileCopyrightText: 2026 Blender Authors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <string>
+
+#include "BLI_array.hh"
+#include "BLI_math_vector.hh"
+#include "BLI_rand.hh"
+#include "BLI_span.hh"
+
+namespace blender::nodes::node_geo_yarn_geometry_cc {
+
+namespace yarn_paths {
+
+constexpr float tau = 2.0f * std::numbers::pi_v<float>;
+
+/* Walk each hexagonal shell from its +X corner. Each new shell has six more sites. */
+inline void compact_section(const MutableSpan<float2> offsets, const float pitch)
+{
+  const float h = std::sqrt(0.75f);
+  const float2 corners[] = {{1, 0}, {0.5f, h}, {-0.5f, h}, {-1, 0}, {-0.5f, -h}, {0.5f, -h}};
+  offsets[0] = float2(0.0f);
+  int i = 1;
+  for (int ring = 1; i < offsets.size(); ring++) {
+    for (int side = 0; side < 6; side++) {
+      for (int k = 0; k < ring && i < offsets.size(); k++) {
+        offsets[i++] = pitch *
+                       (corners[side] * float(ring - k) + corners[(side + 1) % 6] * float(k));
+      }
+    }
+  }
+}
+
+/* Sample the section once. Re-sampling at every axis point would scramble filament IDs. */
+inline bool random_section(const MutableSpan<float2> offsets,
+                           const float pitch,
+                           RandomNumberGenerator &rng)
+{
+  offsets[0] = float2(0.0f);
+  const float radius = pitch * 0.75f * std::sqrt(float(offsets.size()));
+  for (int i = 1; i < offsets.size(); i++) {
+    bool found = false;
+    for (int attempt = 0; attempt < 1024 && !found; attempt++) {
+      const float a = tau * rng.get_float();
+      const float r = radius * std::sqrt(rng.get_float());
+      const float2 candidate = r * float2(std::cos(a), std::sin(a));
+      found = true;
+      for (int j = 0; j < i; j++) {
+        if (math::distance_squared(candidate, offsets[j]) < pitch * pitch) {
+          found = false;
+          break;
+        }
+      }
+      if (found) {
+        offsets[i] = candidate;
+      }
+    }
+    if (!found) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Dimensions in micrometers. Angle rotates the width axis about the guide, with
+ * thickness measured perpendicular to it. Only the filament centers move. */
+struct Section {
+  float gap;
+  float ratio;
+  float angle;
+  float width = 0;
+  float thickness = 0;
+  float spread = 1;
+};
+
+struct Bundle {
+  float diameter;
+  float core_diameter; /* Zero for an ordinary bundle. */
+  float target_width;  /* Zero for specification mode. */
+  float um_per_bu;
+};
+
+/* A single multifilament wrapping yarn. Its seven continuous filaments travel together
+ * on one side of the core. Indices 1..4 are the inner row, 5 and 6 flank 7 on the
+ * outer row. The center of the outer row follows the specified phase exactly. */
+struct SingleCover {
+  static constexpr int count = 8; /* Includes the core. */
+  double pitch_um = 0;
+  double ds0_um = 0;
+  double reference_um[count] = {};
+  float2 previous[count];
+
+  bool place(const Bundle &bundle,
+             const float angle,
+             const bool first,
+             Section &section,
+             const MutableSpan<float2> centers,
+             std::string &error)
+  {
+    if (centers.size() != count || !(section.spread > 0) || !std::isfinite(section.spread)) {
+      error = "Single cover requires seven wraps in one bundle and positive spread";
+      return false;
+    }
+    const float d = bundle.diameter;
+    const float inner = 0.5f * (bundle.core_diameter + d) + section.gap;
+    const float outer = inner + d + section.gap;
+    /* Compensate for the tilt of the helix in reference space. A chord of length d+gap
+     * in an axial cut alone can give intersecting inclined tubes. The final spatial
+     * clearance test also covers bending and changes to the packing along the axis. */
+    const auto angular_step = [&](const float radius) {
+      const double slope = tau * radius / pitch_um;
+      const double chord = (d + section.gap) * std::hypot(1.0, slope);
+      const double sine = chord / (2.0 * radius);
+      return sine < 1.0 ? float(2 * std::asin(sine)) * section.spread : tau;
+    };
+    const float inner_step = angular_step(inner);
+    const float outer_step = angular_step(outer);
+    if (!(1.5f * inner_step < 0.25f * tau && outer_step < 0.25f * tau)) {
+      error = "Bundle spans more than half the core. Reduce spread or wraps per meter";
+      return false;
+    }
+
+    float2 lo(-0.5f * bundle.core_diameter), hi(0.5f * bundle.core_diameter);
+    centers[0] = float2(0.0f);
+    for (int j = 1; j < count; j++) {
+      const float radius = j <= 4 ? inner : outer;
+      const float offset = j <= 4 ? (j - 2.5f) * inner_step :
+                           j == 7 ? 0.0f :
+                                    (j == 5 ? -outer_step : outer_step);
+      const float a = angle + offset;
+      const float2 p = radius * float2(std::cos(a), std::sin(a));
+      centers[j] = p;
+      lo = math::min(lo, p - float2(0.5f * d));
+      hi = math::max(hi, p + float2(0.5f * d));
+      /* The same sampled layout on a straight, relaxed axis gives each filament its
+       * own rest length. This includes local spreading and changes of radius. */
+      if (!first) {
+        reference_um[j] += std::hypot(ds0_um, math::distance(double2(p), double2(previous[j])));
+      }
+      previous[j] = p;
+    }
+    section.width = hi.x - lo.x;
+    section.thickness = hi.y - lo.y;
+    return true;
+  }
+};
+
+/* Keep the projected bounding rectangle area fixed while changing its aspect.
+ * In target mode solve for the nominal gap before flattening. Even procedural
+ * migration is affine in gap per center, though the two extreme IDs can change. */
+inline bool shape_section(const Bundle &bundle,
+                          const Span<float2> sites,
+                          const Span<float2> drift,
+                          const float angle,
+                          Section &section,
+                          const MutableSpan<float2> centers,
+                          std::string &error)
+{
+  const float d = bundle.diameter;
+  const bool covered = bundle.core_diameter > 0;
+  const float center_d = covered ? bundle.core_diameter : d;
+  const float base = (center_d + d) * 0.5f;
+  const float c = std::cos(angle - section.angle);
+  const float s = std::sin(angle - section.angle);
+  const auto place = [&](const float gap) {
+    float2 lo(-center_d * 0.5f), hi(center_d * 0.5f);
+    centers[0] = float2(0);
+    for (int j = 1; j < sites.size(); j++) {
+      const float2 p = (base + gap) * sites[j] + gap * drift[j];
+      centers[j] = float2(c * p.x - s * p.y, s * p.x + c * p.y);
+      lo = math::min(lo, centers[j] - float2(0.5f * d));
+      hi = math::max(hi, centers[j] + float2(0.5f * d));
+    }
+    return hi - lo;
+  };
+  const float factor = std::sqrt(section.ratio);
+  if (bundle.target_width > 0) {
+    const float width = bundle.target_width / factor;
+    float low = 0, high = std::max(width, d);
+    if (sites.size() == 1 || place(low).x >= width) {
+      error = "Target width leaves no gap or cannot be set for one filament";
+      return false;
+    }
+    for (int step = 0; step < 16 && place(high).x < width; step++) {
+      high *= 2;
+    }
+    if (place(high).x < width) {
+      error = "Target width is unreachable on this projection";
+      return false;
+    }
+    for (int step = 0; step < 28; step++) {
+      const float mid = 0.5f * (low + high);
+      if (place(mid).x < width) {
+        low = mid;
+      }
+      else {
+        high = mid;
+      }
+    }
+    section.gap = high;
+  }
+  const float2 size = place(section.gap);
+  section.width = size.x * factor;
+  section.thickness = size.y / factor;
+  if (section.ratio != 1.0f) {
+    if (covered || size.x <= d || size.y <= d || section.thickness <= d || section.width <= d) {
+      error = "Flattening requires a two-dimensional bundle with room for round filaments";
+      return false;
+    }
+    const float2 scale((section.width - d) / (size.x - d), (section.thickness - d) / (size.y - d));
+    for (float2 &p : centers) {
+      p *= scale;
+    }
+  }
+  return true;
+}
+
+}  // namespace yarn_paths
+
+/**
+ * The open axis is sampled at equal reference arc lengths. Output stores all samples of filament
+ * 0, then all samples of filament 1, etc. Section clearance alone does not exclude contact between
+ * different sections. Check distances between the finished paths before sweeping.
+ */
+inline bool build_yarn_paths(const Span<float3> axis,
+                             const int count,
+                             const yarn_paths::Bundle &bundle,
+                             const MutableSpan<yarn_paths::Section> sections,
+                             yarn_paths::SingleCover *single_cover,
+                             const Span<float> rotations,
+                             const float phase,
+                             const int packing,
+                             const int seed,
+                             const MutableSpan<float3> positions,
+                             std::string &error)
+{
+  if (count < 1 || count > 37 || axis.size() < 2 || positions.size() != count * axis.size() ||
+      packing < 0 || packing > 2 || sections.size() != axis.size() ||
+      !std::isfinite(bundle.diameter) || bundle.diameter <= 0 || !std::isfinite(phase) ||
+      rotations.size() != axis.size())
+  {
+    error = "Invalid yarn dimensions, packing or sample count";
+    return false;
+  }
+
+  RandomNumberGenerator rng{uint32_t(seed)};
+  Array<float2, 37> offsets(count);
+  Array<float2, 37> phases(count);
+  Array<float2, 37> centers(count);
+  Array<float2, 37> drift(count, float2(0.0f));
+  const bool covered = bundle.core_diameter > 0;
+  if (!single_cover && covered) {
+    offsets[0] = float2(0);
+    for (int i = 1; i < count; i++) {
+      const float a = yarn_paths::tau * float(i - 1) / float(count - 1);
+      offsets[i] = float2(std::cos(a), std::sin(a));
+    }
+  }
+  else if (!single_cover && packing == 1) {
+    if (!yarn_paths::random_section(offsets, 1.0f, rng)) {
+      error = "Could not place all filaments. Try a different seed";
+      return false;
+    }
+  }
+  else if (!single_cover) {
+    yarn_paths::compact_section(offsets, 1.0f);
+    if (packing == 2) {
+      for (float2 &p : phases) {
+        p.x = yarn_paths::tau * rng.get_float();
+        p.y = yarn_paths::tau * rng.get_float();
+      }
+    }
+  }
+
+  Array<float3> edges(axis.size() - 1);
+  for (const int64_t i : edges.index_range()) {
+    float length;
+    edges[i] = math::normalize_and_get_length(axis[i + 1] - axis[i], length);
+    if (!(length > 0.0f) || !std::isfinite(length)) {
+      error = "The axis contains coincident or invalid samples";
+      return false;
+    }
+  }
+
+  float3 previous(0.0f), normal(0.0f);
+  for (const int64_t i : axis.index_range()) {
+    float3 tangent;
+    if (i == 0) {
+      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[0] - edges[1]);
+    }
+    else if (i == axis.size() - 1) {
+      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[i - 1] - edges[i - 2]);
+    }
+    else {
+      if (math::dot(edges[i - 1], edges[i]) < -0.99999f) {
+        error = "The axis reverses direction. Smooth the bend";
+        return false;
+      }
+      tangent = math::normalize(edges[i - 1] + edges[i]);
+    }
+
+    if (i == 0) {
+      /* For a +Y axis start on +X, with positive twist going towards +Z. */
+      const float3 up = std::abs(tangent.z) < 0.99f ? float3(0, 0, 1) : float3(0, -1, 0);
+      normal = math::normalize(math::cross(tangent, up));
+    }
+    else {
+      /* Parallel transport by the shortest rotation between consecutive unit tangents. */
+      const float denom = 1.0f + math::dot(previous, tangent);
+      if (denom < 1e-5f) {
+        error = "The axis turns too sharply for a continuous section frame";
+        return false;
+      }
+      normal -= (previous + tangent) * (math::dot(normal, tangent) / denom);
+      normal = math::normalize(normal - tangent * math::dot(normal, tangent));
+    }
+    previous = tangent;
+    const float3 binormal = math::cross(normal, tangent);
+    const float t = float(i) / float(axis.size() - 1);
+    yarn_paths::Section &section = sections[i];
+    if (!(section.gap > 0) || !(section.ratio > 0) ||
+        !std::isfinite(section.gap + section.ratio + std::abs(section.angle)))
+    {
+      error = "Invalid gap, flattening or angle at section " + std::to_string(i);
+      return false;
+    }
+    if (!covered && packing == 2) {
+      /* Bound migration by a quarter of the local nominal gap. */
+      for (int j = 1; j < count; j++) {
+        drift[j].x = 0.16f * std::sin(yarn_paths::tau * 0.8f * t + phases[j].x);
+        drift[j].y = 0.16f * std::sin(yarn_paths::tau * 1.2f * t + phases[j].y);
+      }
+    }
+    const float angle = phase + rotations[i];
+    const bool placed = single_cover ?
+                            single_cover->place(bundle, angle, i == 0, section, centers, error) :
+                            yarn_paths::shape_section(
+                                bundle, offsets, drift, angle, section, centers, error);
+    if (!placed) {
+      error += " at section " + std::to_string(i);
+      return false;
+    }
+    const float c = std::cos(section.angle);
+    const float s = std::sin(section.angle);
+    const float3 u = c * normal + s * binormal;
+    const float3 v = c * binormal - s * normal;
+    for (int j = 0; j < count; j++) {
+      positions[j * axis.size() + i] = axis[i] +
+                                       (centers[j].x * u + centers[j].y * v) / bundle.um_per_bu;
+    }
+  }
+  return true;
+}
+
+}  // namespace blender::nodes::node_geo_yarn_geometry_cc

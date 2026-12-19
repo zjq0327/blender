@@ -91,6 +91,17 @@ struct IntegratorStateCPU {
 
   IntegratorShadowStateCPU shadow;
   IntegratorShadowStateCPU ao;
+
+  /* CPU-only optical study. Track at most three distinct (object, yarn, filament) keys. */
+  struct {
+    int object[3];
+    int bundle[3];
+    uint8_t filament[3];
+    uint8_t count;
+    uint8_t events;
+    bool ttrtt;
+    bool invalid;
+  } yarn;
 };
 
 /* Path Queue

@@ -165,6 +165,48 @@ static void add_object_relation(const ModifierUpdateDepsgraphContext *ctx,
   }
 }
 
+/* Yarn Geometry reads a physical diameter from a shader node. A direct material input
+ * depends only on that material. A linked input can be supplied by a nested group or
+ * modifier setting, so use the tree's set of possible materials in that case. */
+struct YarnDependencies {
+  Set<const bNodeTree *> visited;
+  Set<const Material *> materials;
+  bool linked_material = false;
+  bool scene_units = false;
+
+  void gather(const bNodeTree &tree)
+  {
+    if (!visited.add(&tree)) {
+      return;
+    }
+    tree.ensure_topology_cache();
+    for (const bNode *node : tree.nodes_by_type("GeometryNodeYarnGeometry"_ustr)) {
+      if (node->is_muted()) {
+        continue;
+      }
+      scene_units = true;
+      for (const bNodeSocket *socket : node->input_sockets()) {
+        if (socket->type != SOCK_MATERIAL) {
+          continue;
+        }
+        if (socket->is_logically_linked()) {
+          linked_material = true;
+        }
+        else if (const Material *material =
+                     socket->default_value_typed<bNodeSocketValueMaterial>()->value)
+        {
+          materials.add(material);
+        }
+      }
+    }
+    for (const bNode *node : tree.group_nodes()) {
+      if (!node->is_muted() && node->id) {
+        this->gather(*reinterpret_cast<const bNodeTree *>(node->id));
+      }
+    }
+  }
+};
+
 static void update_depsgraph(ModifierData *md, const ModifierUpdateDepsgraphContext *ctx)
 {
   NodesModifierData *nmd = reinterpret_cast<NodesModifierData *>(md);
@@ -178,6 +220,8 @@ static void update_depsgraph(ModifierData *md, const ModifierUpdateDepsgraphCont
   DEG_add_node_tree_output_relation(ctx->node, nmd->node_group, "Nodes Modifier");
 
   nodes::EvalDependencies eval_deps = nodes::gather_eval_dependencies_recursive(*nmd->node_group);
+  YarnDependencies yarn;
+  yarn.gather(*nmd->node_group);
 
   /* Create dependencies to data-blocks referenced by the settings in the modifier. */
   find_dependencies_from_settings(*nmd, eval_deps);
@@ -213,8 +257,11 @@ static void update_depsgraph(ModifierData *md, const ModifierUpdateDepsgraphCont
         break;
       }
       case ID_MA: {
-        /* Purposefully don't add relations for materials. While there are material sockets,
-         * the pointers are only passed around as handles rather than dereferenced. */
+        /* Other geometry nodes only pass material handles around. */
+        Material *material = reinterpret_cast<Material *>(id);
+        if ((yarn.linked_material || yarn.materials.contains(material)) && material->nodetree) {
+          DEG_add_node_tree_output_relation(ctx->node, material->nodetree, "Yarn diameter");
+        }
         break;
       }
       default: {
@@ -231,7 +278,7 @@ static void update_depsgraph(ModifierData *md, const ModifierUpdateDepsgraphCont
     DEG_add_scene_camera_relation(ctx->node, ctx->scene, DEG_OB_COMP_TRANSFORM, "Nodes Modifier");
   }
   /* Active camera is a scene parameter that can change, so we need a relation for that, too. */
-  if (eval_deps.needs_active_camera || eval_deps.needs_scene_render_params) {
+  if (eval_deps.needs_active_camera || eval_deps.needs_scene_render_params || yarn.scene_units) {
     DEG_add_scene_relation(ctx->node, ctx->scene, DEG_SCENE_COMP_PARAMETERS, "Nodes Modifier");
   }
 }

@@ -298,6 +298,9 @@ set(SRC
   nodes/node_geo_volume_to_mesh.cc
   nodes/node_geo_warning.cc
   nodes/node_geo_xpbd_solver.cc
+  nodes/node_geo_yarn_geometry.cc
+  nodes/node_geo_yarn_geometry_clearance.hh
+  nodes/node_geo_yarn_geometry_paths.hh
 
   include/NOD_geo_bake.hh
   include/NOD_geo_bundle.hh

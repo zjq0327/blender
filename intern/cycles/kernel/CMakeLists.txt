@@ -212,6 +212,7 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/surface_shader.h
   integrator/volume_shader.h
   integrator/volume_stack.h
+  integrator/yarn_optics.h
 )
 
 set(SRC_KERNEL_LIGHT_HEADERS

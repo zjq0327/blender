@@ -466,6 +466,10 @@ bool Scene::need_global_attribute(AttributeStandard std) const
 
 void Scene::need_global_attributes(AttributeRequestSet &attributes)
 {
+  if (Film::has_yarn_pass(this)) {
+    attributes.add(ustring("filament_id"));
+    attributes.add(ustring("yarn_id"));
+  }
   for (int std = ATTR_STD_NONE; std < ATTR_STD_NUM; std++) {
     if (need_global_attribute((AttributeStandard)std)) {
       attributes.add((AttributeStandard)std);

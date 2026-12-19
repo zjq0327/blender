@@ -20,6 +20,9 @@
 #include "kernel/integrator/shadow_linking.h"
 #include "kernel/integrator/subsurface.h"
 #include "kernel/integrator/volume_stack.h"
+#ifndef __KERNEL_GPU__
+#  include "kernel/integrator/yarn_optics.h"
+#endif
 
 #include "kernel/types.h"
 #include "util/math_intersect.h"
@@ -888,6 +891,11 @@ ccl_device int integrate_surface(KernelGlobals kg,
   }
 #endif
 
+#ifndef __KERNEL_GPU__
+  if (UNLIKELY(kernel_data.film.yarn_attribute_id != 0) && continue_path_label != LABEL_NONE) {
+    yarn_record_boundary(kg, state, &sd, continue_path_label);
+  }
+#endif
   return continue_path_label;
 }
 

@@ -140,6 +140,15 @@ KERNEL_STRUCT_MEMBER(film, int, denoising_pass_options_flag)
 /* AOVs. */
 KERNEL_STRUCT_MEMBER(film, int, pass_aov_color)
 KERNEL_STRUCT_MEMBER(film, int, pass_aov_value)
+/* Optional yarn diagnostics. Offsets are absolute, independent of the order of user AOVs. */
+KERNEL_STRUCT_MEMBER(film, int, yarn_attribute_id)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_miss)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_one)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_two)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_three_plus)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_ttrtt)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_front)
+KERNEL_STRUCT_MEMBER(film, int, pass_yarn_back)
 /* Light groups. */
 KERNEL_STRUCT_MEMBER(film, int, pass_lightgroup)
 /* Baking. */
@@ -152,8 +161,8 @@ KERNEL_STRUCT_MEMBER(film, int, use_approximate_shadow_catcher)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_color)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_probability)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_avg_roughness)
-/* Padding. */
-KERNEL_STRUCT_MEMBER(film, int, pad1)
+/* Optional bundle ID for several yarns joined into one mesh. */
+KERNEL_STRUCT_MEMBER(film, int, yarn_bundle_attribute_id)
 KERNEL_STRUCT_END(KernelFilm)
 
 /* Integrator. */

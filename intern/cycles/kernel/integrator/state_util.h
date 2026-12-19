@@ -632,6 +632,9 @@ ccl_device_inline IntegratorState integrator_state_shadow_catcher_split(KernelGl
 
   /* Only copy the required subset for performance. */
   to_state->path = state->path;
+  if (UNLIKELY(kernel_data.film.yarn_attribute_id != 0)) {
+    to_state->yarn = state->yarn;
+  }
   to_state->ray = state->ray;
   to_state->isect = state->isect;
 #  ifdef __VOLUME__

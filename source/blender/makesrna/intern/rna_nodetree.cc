@@ -10658,6 +10658,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeClosureToList", def_geo_closure_to_list);
   define("GeometryNode", "GeometryNodeClusterByConnected");
   define("GeometryNode", "GeometryNodeClusterByDistance");
+  define("GeometryNode", "GeometryNodeYarnGeometry");
   define("GeometryNode", "GeometryNodeCollectionChildren");
   define("GeometryNode", "GeometryNodeCollectionInfo");
   define("GeometryNode", "GeometryNodeConvexHull");

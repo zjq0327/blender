@@ -11,6 +11,7 @@
 #include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/scene.h"
+#include "scene/shader.h"
 #include "scene/stats.h"
 #include "scene/tables.h"
 
@@ -141,6 +142,38 @@ void Film::add_default(Scene *scene)
   pass->set_type(PASS_COMBINED);
 }
 
+/* These reserved color AOVs measure only paths ending in the world. They have no
+ * shader-side writer. An ordinary render requests no additional mesh attributes. */
+static constexpr struct {
+  const char *name;
+  int KernelFilm::*offset;
+} yarn_passes[] = {
+    {"YarnMiss", &KernelFilm::pass_yarn_miss},
+    {"YarnOne", &KernelFilm::pass_yarn_one},
+    {"YarnTwo", &KernelFilm::pass_yarn_two},
+    {"YarnThreePlus", &KernelFilm::pass_yarn_three_plus},
+    {"YarnTTRTT", &KernelFilm::pass_yarn_ttrtt},
+    {"YarnFront", &KernelFilm::pass_yarn_front},
+    {"YarnBack", &KernelFilm::pass_yarn_back},
+};
+
+bool Film::has_yarn_pass(const Scene *scene)
+{
+  if (scene->params.shadingsystem != SHADINGSYSTEM_SVM || scene->device->info.type != DEVICE_CPU) {
+    return false;
+  }
+  for (const Pass *pass : scene->passes) {
+    if (pass->get_type() == PASS_AOV_COLOR) {
+      for (const auto &entry : yarn_passes) {
+        if (pass->get_name() == ustring(entry.name)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
 {
   if (!is_modified()) {
@@ -217,6 +250,15 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_guiding_color = PASS_UNUSED;
   kfilm->pass_guiding_probability = PASS_UNUSED;
   kfilm->pass_guiding_avg_roughness = PASS_UNUSED;
+  kfilm->yarn_attribute_id = 0;
+  kfilm->yarn_bundle_attribute_id = 0;
+  if (has_yarn_pass(scene)) {
+    kfilm->yarn_attribute_id = int(scene->shader_manager->get_attribute_id(ustring("filament_id")));
+    kfilm->yarn_bundle_attribute_id = int(scene->shader_manager->get_attribute_id(ustring("yarn_id")));
+  }
+  for (const auto &entry : yarn_passes) {
+    kfilm->*(entry.offset) = PASS_UNUSED;
+  }
 
   bool have_cryptomatte = false;
   bool have_aov_color = false;
@@ -425,6 +467,13 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
 
       case PASS_AOV_COLOR:
+        if (kfilm->yarn_attribute_id != 0) {
+          for (const auto &entry : yarn_passes) {
+            if (pass->get_name() == ustring(entry.name)) {
+              kfilm->*(entry.offset) = kfilm->pass_stride;
+            }
+          }
+        }
         if (!have_aov_color) {
           kfilm->pass_aov_color = kfilm->pass_stride;
           have_aov_color = true;
@@ -669,6 +718,14 @@ void Film::update_passes(Scene *scene)
   const bool have_motion_pass = Pass::contains(scene->passes, PASS_MOTION) ||
                                 Pass::contains(scene->passes, PASS_DENOISING_BACKWARD_MOTION);
   const bool have_ao_pass = Pass::contains(scene->passes, PASS_AO);
+  const bool have_yarn_pass = has_yarn_pass(scene);
+  if (have_yarn_pass != prev_have_yarn_pass) {
+    scene->geometry_manager->tag_update(scene, GeometryManager::SHADER_ATTRIBUTE_MODIFIED);
+    for (Shader *shader : scene->shaders) {
+      shader->need_update_attribute = true;
+    }
+    prev_have_yarn_pass = have_yarn_pass;
+  }
 
   if (have_uv_pass != prev_have_uv_pass) {
     scene->geometry_manager->tag_update(scene, GeometryManager::UV_PASS_NEEDED);

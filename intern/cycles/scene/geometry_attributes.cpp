@@ -8,6 +8,7 @@
 
 #include "scene/attribute.h"
 #include "scene/camera.h"
+#include "scene/film.h"
 #include "scene/geometry.h"
 #include "scene/hair.h"
 #include "scene/light.h"
@@ -45,6 +46,9 @@ bool Geometry::need_attribute(Scene *scene, ustring name)
 {
   if (name.empty()) {
     return false;
+  }
+  if ((name == ustring("filament_id") || name == ustring("yarn_id")) && Film::has_yarn_pass(scene)) {
+    return true;
   }
 
   for (const Shader *shader : scene->shaders) {

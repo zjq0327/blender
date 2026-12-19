@@ -624,6 +624,39 @@ ccl_device_inline void film_write_holdout(KernelGlobals kg,
   film_write_transparent(kg, path_flag, transparent, buffer);
 }
 
+#ifndef __KERNEL_GPU__
+/* Diagnostic color AOVs for a camera along -Z in a unit world without NEE.
+ * Use the same weighted contribution as Combined. The directional and count
+ * partitions overlap, and TTRTT is a subset of ThreePlus. */
+ccl_device_inline void film_write_yarn_background(KernelGlobals kg,
+                                                  ConstIntegratorState state,
+                                                  const Spectrum contribution,
+                                                  float *buffer)
+{
+  const auto &path = state->yarn;
+  if (path.invalid || INTEGRATOR_STATE(state, path, volume_bounce) != 0) {
+    return;
+  }
+  const auto &film = kernel_data.film;
+  const float4 color = make_float4(spectrum_to_rgb(contribution), 1.0f);
+  const int counts[] = {
+      film.pass_yarn_miss, film.pass_yarn_one, film.pass_yarn_two, film.pass_yarn_three_plus};
+  if (counts[path.count] != PASS_UNUSED) {
+    film_write_pass_float4(buffer + counts[path.count], color);
+  }
+  const int side = INTEGRATOR_STATE(state, ray, D).z > 0 ? film.pass_yarn_front :
+                                                          film.pass_yarn_back;
+  if (side != PASS_UNUSED) {
+    film_write_pass_float4(buffer + side, color);
+  }
+  if (film.pass_yarn_ttrtt != PASS_UNUSED && path.ttrtt && path.events == 5 &&
+      INTEGRATOR_STATE(state, path, bounce) == 5)
+  {
+    film_write_pass_float4(buffer + film.pass_yarn_ttrtt, color);
+  }
+}
+#endif
+
 /* Write background contribution to render buffer.
  *
  * Includes transparency, matching film_write_transparent. */
@@ -645,6 +678,11 @@ ccl_device_inline void film_write_background(KernelGlobals kg,
     film_write_transparent(kg, path_flag, transparent, buffer);
   }
   else {
+#ifndef __KERNEL_GPU__
+    if (UNLIKELY(kernel_data.film.yarn_attribute_id != 0)) {
+      film_write_yarn_background(kg, state, contribution, buffer);
+    }
+#endif
     const int sample = INTEGRATOR_STATE(state, path, sample);
     film_write_combined_transparent_pass(
         kg, path_visibility, path_flag, sample, contribution, transparent, buffer);
