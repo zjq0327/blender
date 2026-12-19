@@ -136,6 +136,9 @@
 #define SH_NODE_VOLUME_COEFFICIENTS 717
 #define SH_NODE_RAYCAST 718
 #define SH_NODE_SCENE_TIME 719
+/* Stocking-Volume shader nodes. Keep these IDs stable for blend-file compatibility. */
+#define SH_NODE_BSDF_YARN 720
+#define SH_NODE_BSDF_FILAMENT 721
 
 /** \} */
 

@@ -41,7 +41,7 @@ void register_node_type_sh_bsdf_yarn()
   namespace file_ns = nodes::node_shader_bsdf_yarn_cc;
 
   static bke::bNodeType ntype;
-  sh_node_type_base(&ntype, "ShaderNodeBsdfYarn"_ustr);
+  sh_node_type_base(&ntype, "ShaderNodeBsdfYarn"_ustr, SH_NODE_BSDF_YARN);
   ntype.ui_name = "Yarn BSDF";
   ntype.ui_description = "Yarn reflection using a Lambertian reference model";
   ntype.enum_name_legacy = "BSDF_YARN";

@@ -6071,6 +6071,22 @@ static void def_glossy(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
+static void def_filament(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  /* A uniform design dimension, independent of the scene's display unit. */
+  PropertyRNA *prop = RNA_def_property(srna, "diameter_um", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "custom3");
+  RNA_def_property_float_default(prop, 20.0f);
+  RNA_def_property_range(prop, FLT_MIN, FLT_MAX);
+  RNA_def_property_ui_range(prop, 1.0f, 100.0f, 10, 3);
+  RNA_def_property_ui_text(
+      prop,
+      "Diameter (μm)",
+      "Physical diameter of one filament in micrometers. "
+      "Requires a geometry binding to resize the mesh");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
 static void def_glass(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
@@ -10356,6 +10372,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeBrightContrast");
   define("ShaderNode", "ShaderNodeBsdfAnisotropic", def_glossy);
   define("ShaderNode", "ShaderNodeBsdfDiffuse");
+  define("ShaderNode", "ShaderNodeBsdfFilament", def_filament);
   define("ShaderNode", "ShaderNodeBsdfGlass", def_glass);
   define("ShaderNode", "ShaderNodeBsdfHair", def_hair);
   define("ShaderNode", "ShaderNodeBsdfHairPrincipled", def_hair_principled);

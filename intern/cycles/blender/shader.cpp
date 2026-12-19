@@ -26,6 +26,7 @@
 #include "BKE_duplilist.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
+#include "BKE_unit.hh"
 
 #include "NOD_shader.h"
 #include "NOD_shader_nodes_inline.hh"
@@ -663,6 +664,12 @@ static ShaderNode *add_node(Scene *scene,
         break;
     }
     node = glossy;
+  }
+  else if (b_node.is_type("ShaderNodeBsdfFilament"_ustr)) {
+    FilamentBsdfNode *filament = graph->create_node<FilamentBsdfNode>();
+    filament->set_micrometers_per_unit(
+        float(blender::BKE_unit_value_scale(b_scene.unit, blender::B_UNIT_LENGTH, 1.0e6)));
+    node = filament;
   }
   else if (b_node.is_type("ShaderNodeBsdfGlass"_ustr)) {
     GlassBsdfNode *glass = graph->create_node<GlassBsdfNode>();

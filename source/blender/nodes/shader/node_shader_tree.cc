@@ -718,6 +718,7 @@ static bool closure_node_filter(const bNode *node)
     case SH_NODE_BACKGROUND:
     case SH_NODE_BSDF_METALLIC:
     case SH_NODE_BSDF_DIFFUSE:
+    case SH_NODE_BSDF_FILAMENT:
     case SH_NODE_BSDF_GLASS:
     case SH_NODE_BSDF_GLOSSY:
     case SH_NODE_BSDF_HAIR_PRINCIPLED:
@@ -729,6 +730,7 @@ static bool closure_node_filter(const bNode *node)
     case SH_NODE_BSDF_TRANSLUCENT:
     case SH_NODE_BSDF_TRANSPARENT:
     case SH_NODE_BSDF_SHEEN:
+    case SH_NODE_BSDF_YARN:
     case SH_NODE_EEVEE_SPECULAR:
     case SH_NODE_EMISSION:
     case SH_NODE_HOLDOUT:
@@ -739,7 +741,7 @@ static bool closure_node_filter(const bNode *node)
     case SH_NODE_VOLUME_COEFFICIENTS:
       return true;
     default:
-      return node->is_type("ShaderNodeBsdfYarn"_ustr);
+      return false;
   }
 }
 

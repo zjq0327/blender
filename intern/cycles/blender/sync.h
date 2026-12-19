@@ -303,6 +303,7 @@ class BlenderSync {
   bool has_updates_ = true;
 
   float frame_last_synced = 0;
+  float length_scale_last_synced = 1.0f;
 };
 
 CCL_NAMESPACE_END

@@ -710,6 +710,19 @@ class GlossyBsdfNode : public BsdfNode {
   bool is_isotropic();
 };
 
+class FilamentBsdfNode : public ShaderNode {
+ public:
+  SHADER_NODE_CLASS(FilamentBsdfNode)
+  void expand(ShaderGraph *graph) override;
+
+  NODE_SOCKET_API(float3, dye_color)
+  NODE_SOCKET_API(float, dye_strength)
+  NODE_SOCKET_API(float, roughness)
+  NODE_SOCKET_API(float, IOR)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float, micrometers_per_unit)
+};
+
 class GlassBsdfNode : public BsdfNode {
  public:
   SHADER_NODE_CLASS(GlassBsdfNode)

@@ -361,7 +361,11 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
     node_identifier.type = NodeType::SEQUENCER;
     return node_identifier;
   }
-  else if (RNA_struct_is_a(ptr->type, RNA_NodeSocket)) {
+  else if (RNA_struct_is_a(ptr->type, RNA_NodeSocket) ||
+           RNA_struct_is_a(ptr->type, RNA_ShaderNodeBsdfFilament))
+  {
+    /* Filament diameter is a node property used by geometry drivers. Like a socket, it
+     * belongs to the node tree, which has an output component but no shading component. */
     node_identifier.type = NodeType::NTREE_OUTPUT;
     return node_identifier;
   }

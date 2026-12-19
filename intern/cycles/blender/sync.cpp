@@ -6,6 +6,7 @@
 #include "BKE_geometry_set.hh"
 #include "BKE_object_types.hh"
 #include "BKE_scene.hh"
+#include "BKE_unit.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_scene_types.h"
 #include "DNA_userdef_types.h"
@@ -315,7 +316,13 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
     has_updates_ = true;
   }
 
-  if (!has_updates_ && !auto_refresh_update) {
+  /* Filament absorption is expressed per scene unit in the compiled shader graph. */
+  const float length_scale = float(
+      blender::BKE_unit_value_scale(b_scene->unit, blender::B_UNIT_LENGTH, 1.0));
+  const bool scale_update = length_scale != length_scale_last_synced;
+  length_scale_last_synced = length_scale;
+
+  if (!has_updates_ && !auto_refresh_update && !scale_update) {
     return;
   }
 
@@ -331,7 +338,7 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   sync_view_layer(b_view_layer);
   sync_integrator(b_view_layer, background, denoise_device_info);
   sync_film(b_view_layer, b_screen, b_v3d);
-  sync_shaders(b_depsgraph, b_screen, b_v3d, auto_refresh_update, frame_update);
+  sync_shaders(b_depsgraph, b_screen, b_v3d, auto_refresh_update || scale_update, frame_update);
   sync_images();
 
   geometry_synced.clear(); /* use for objects and motion sync */

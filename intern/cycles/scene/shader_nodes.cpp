@@ -2405,6 +2405,94 @@ void GlossyBsdfNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_glossy_bsdf");
 }
 
+/* Filament: a dielectric boundary and an absorbing interior on a closed mesh. */
+
+NODE_DEFINE(FilamentBsdfNode)
+{
+  NodeType *type = NodeType::add("filament_bsdf", create, NodeType::SHADER);
+
+  SOCKET_IN_COLOR(dye_color, "Dye Color", one_float3());
+  SOCKET_IN_FLOAT(dye_strength, "Dye Strength", 1.0f);
+  SOCKET_IN_FLOAT(roughness, "Roughness", 0.0f);
+  SOCKET_IN_FLOAT(IOR, "IOR", 1.5f);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_FLOAT(micrometers_per_unit, "Micrometers per Unit", 1.0e6f);
+
+  SOCKET_OUT_CLOSURE(BSDF, "BSDF");
+  SOCKET_OUT_CLOSURE(volume, "Volume");
+  return type;
+}
+
+FilamentBsdfNode::FilamentBsdfNode() : ShaderNode(get_node_type()) {}
+
+void FilamentBsdfNode::expand(ShaderGraph *graph)
+{
+  ShaderOutput *surface_out = output("BSDF");
+  if (!surface_out->links.empty()) {
+    /* Keep the boundary colorless. Glass handles roughness, Fresnel and both sides of the mesh. */
+    GlassBsdfNode *glass = graph->create_node<GlassBsdfNode>();
+    glass->set_color(one_float3());
+    glass->set_distribution(CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
+    graph->relink(input("Roughness"), glass->input("Roughness"));
+    graph->relink(input("IOR"), glass->input("IOR"));
+    graph->relink(input("Normal"), glass->input("Normal"));
+    graph->relink(surface_out, glass->output("BSDF"));
+  }
+
+  ShaderOutput *volume_out = output("Volume");
+  if (volume_out->links.empty()) {
+    return;
+  }
+
+  /* Dye Color is linear RGB transmittance over a fixed 20 um reference path at unit strength.
+   * Keep the conversion in the graph for textured inputs. Uniform inputs are constant-folded. */
+  SeparateColorNode *split = graph->create_node<SeparateColorNode>();
+  graph->relink(input("Dye Color"), split->input("Color"));
+  CombineXYZNode *combine = graph->create_node<CombineXYZNode>();
+  const char *channels[] = {"Red", "Green", "Blue"};
+  const char *axes[] = {"X", "Y", "Z"};
+  for (int i = 0; i < 3; i++) {
+    /* safe_logf(0, base) returns zero, which would make black fully transparent. */
+    ClampNode *transmittance = graph->create_node<ClampNode>();
+    transmittance->set_min(1.0e-30f);
+    transmittance->set_max(1.0f);
+    graph->connect(split->output(channels[i]), transmittance->input("Value"));
+
+    MathNode *logarithm = graph->create_node<MathNode>();
+    logarithm->set_math_type(NODE_MATH_LOGARITHM);
+    logarithm->set_value2(expf(1.0f));
+    graph->connect(transmittance->output("Result"), logarithm->input("Value1"));
+    graph->connect(logarithm->output("Value"), combine->input(axes[i]));
+  }
+
+  MathNode *strength = graph->create_node<MathNode>();
+  strength->set_math_type(NODE_MATH_MAXIMUM);
+  strength->set_value2(0.0f);
+  graph->relink(input("Dye Strength"), strength->input("Value1"));
+
+  constexpr float reference_length_um = 20.0f;
+  MathNode *factor = graph->create_node<MathNode>();
+  factor->set_math_type(NODE_MATH_MULTIPLY);
+  factor->set_value2(-micrometers_per_unit / reference_length_um);
+  graph->connect(strength->output("Value"), factor->input("Value1"));
+
+  VectorMathNode *absorption = graph->create_node<VectorMathNode>();
+  absorption->set_math_type(NODE_VECTOR_MATH_SCALE);
+  graph->connect(combine->output("Vector"), absorption->input("Vector1"));
+  graph->connect(factor->output("Value"), absorption->input("Scale"));
+
+  VolumeCoefficientsNode *volume = graph->create_node<VolumeCoefficientsNode>();
+  volume->set_scatter_coeffs(zero_float3());
+  volume->set_emission_coeffs(zero_float3());
+  graph->connect(absorption->output("Vector"), volume->input("Absorption Coefficients"));
+  graph->relink(volume_out, volume->output("Volume"));
+}
+
+/* Both outputs are expanded into standard Cycles nodes before compilation. */
+void FilamentBsdfNode::compile(SVMCompiler & /*compiler*/) {}
+
+void FilamentBsdfNode::compile(OSLCompiler & /*compiler*/) {}
+
 /* Glass BSDF Closure */
 
 NODE_DEFINE(GlassBsdfNode)
