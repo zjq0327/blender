@@ -45,6 +45,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Fit a shared deformation field to the painted material targets");
   b.add_input<decl::Bool>("Free Sheet"_ustr)
       .description("Unbounded XY swatch in the rest frame, without a pose or periodic seam");
+  b.add_input<decl::Bool>("Refine Paint"_ustr)
+      .description("Refine the directional stretch on the actual stitch samples after smoothing");
   b.add_output<decl::Geometry>("Curve"_ustr)
       .description("Surface guides with triangle indices, barycentric weights and signed heights");
 }
@@ -85,6 +87,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   const bool close = params.extract_input<bool>("Close U"_ustr);
   const bool apply = params.extract_input<bool>("Apply Paint"_ustr);
   const bool free_sheet = params.extract_input<bool>("Free Sheet"_ustr);
+  const bool refine = params.extract_input<bool>("Refine Paint"_ustr);
   const auto fail = [&](StringRef message) {
     params.error_message_add(NodeWarningType::Error, message);
     params.set_default_remaining_outputs();
@@ -219,6 +222,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
 
   const bool deform = free_sheet || (solve && changed && extension.varray[0] > 0);
+  if (deform && refine && !free_sheet) {
+    sheet.refine(fit, samples, VArraySpan<float2>(rest_uv.varray));
+  }
   Array<float2> binding(flat.size());
   Array<float3> sheet_positions(flat.size());
   Array<knit_deform::Frame> frames(flat.size());

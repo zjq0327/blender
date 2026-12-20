@@ -12,6 +12,8 @@ from mathutils.bvhtree import BVHTree
 
 MAP = "Stretch Map"
 PREVIEW = "Knit Canvas"
+LIMIT = "布料拉伸 %"
+APPLY = "应用局部拉伸"
 REST = "knit_paint_reference"
 SIZE = 512
 
@@ -30,24 +32,78 @@ def control(mod, name):
     return getattr(mod.properties.inputs, item.identifier)
 
 
-def prepare(obj):
+def prepare(obj, *, studio=False):
     """Expose the map per modifier. The light editing branch is never selected for renders."""
     mod = modifier(obj)
+    if not mod or not obj.is_editable:
+        raise ValueError("请选择可编辑的针织布片")
     original = mod.node_group
-    if PREVIEW in original.interface.items_tree:
-        return
-    if MAP in original.interface.items_tree:
-        raise ValueError("Stretch Map input already in use")
+    items = original.interface.items_tree
+    prepared = PREVIEW in items
     binds = [n for n in original.nodes if n.bl_idname == 'GeometryNodeKnitSurfaceGeometry']
-    if len(binds) != 1 or binds[0].inputs[MAP].is_linked or binds[0].inputs[MAP].default_value:
-        raise ValueError("Expected a single Knit Surface Geometry with an empty Stretch Map")
+    if len(binds) != 1:
+        raise ValueError("每个布片修改器需要一个 Knit Surface Geometry")
     bind = binds[0]
-    if not bind.inputs["Surface"].is_linked:
-        raise ValueError("Connect a control surface first")
+    if not bind.inputs["Surface"].is_linked or not bind.inputs["Curve"].is_linked:
+        raise ValueError("请先连接针织曲线和控制袜壳")
+    if prepared != (MAP in items) or (not prepared and bind.inputs[MAP].is_linked):
+        raise ValueError("当前拉伸图已有自定义连接，请检查节点组")
+    knit = bind.inputs["Curve"].links[0].from_node
+    extra = []
+    if studio:
+        if knit.bl_idname != 'GeometryNodeKnitGeometry':
+            raise ValueError("需要由 Knit Geometry 直接提供针织曲线")
+        if LIMIT not in items:
+            extra.append((LIMIT, "Float", knit, "Stretch", knit.inputs["Stretch"].default_value))
+        if APPLY not in items and not bind.inputs["Free Sheet"].default_value:
+            extra.append((APPLY, "Bool", bind, "Apply Paint", True))
+        if any(node.inputs[key].is_linked for _, _, node, key, _ in extra):
+            raise ValueError("拉伸输入已有自定义连接，未改动节点组")
+    if prepared and not extra:
+        return
+    if not any(n.type == 'GROUP_INPUT' for n in original.nodes) or not any(
+            n.type == 'GROUP_OUTPUT' and n.is_active_output and n.inputs[0].is_linked
+            for n in original.nodes):
+        raise ValueError("需连接几何节点组输入和输出")
     group = original.copy()
     group.name = "Knit Paint  |  " + obj.name
+    try:
+        if not prepared:
+            _add_canvas(group, bind.name)
+        inputs = next(n for n in group.nodes if n.type == 'GROUP_INPUT')
+        for name, kind, node, key, value in extra:
+            item = group.interface.new_socket(name=name, in_out='INPUT', socket_type='NodeSocket'+kind)
+            item.force_non_field = True
+            if name == LIMIT:
+                item.min_value, item.max_value = 0.0, 30.0
+                item.description = "针织横向拉伸上限，局部目标为上限乘以强度"
+            else:
+                item.description = "关闭局部变形以对照统一拉伸，保留绘制数据"
+            item.default_value = value
+            group.links.new(inputs.outputs[name], group.nodes[node.name].inputs[key])
+        old = {i.identifier: sock.value for i in items
+               if i.item_type == 'SOCKET' and i.in_out == 'INPUT' and
+               hasattr(sock := getattr(mod.properties.inputs, i.identifier, None), "value")}
+        mod.node_group = group
+        for key, value in old.items():
+            getattr(mod.properties.inputs, key).value = value
+        for name, _, _, _, value in extra:
+            control(mod, name).value = value
+        if not prepared:
+            control(mod, MAP).value = bind.inputs[MAP].default_value
+        obj.update_tag()
+    except Exception:
+        if mod.node_group == group:
+            mod.node_group = original
+            for key, value in old.items():
+                getattr(mod.properties.inputs, key).value = value
+        bpy.data.node_groups.remove(group)
+        raise
+
+
+def _add_canvas(group, bind_name):
     nodes = group.nodes
-    bind = nodes[bind.name]
+    bind = nodes[bind_name]
     link = group.links.new
     inputs = next(n for n in nodes if n.type == 'GROUP_INPUT')
     output = next(n for n in nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output)
@@ -94,13 +150,6 @@ def prepare(obj):
     link(store.outputs[0], switch.inputs["True"])
     link(switch.outputs[0], output.inputs[0])
     output.location = (1900, 255)
-    old = {i.identifier: sock.value for i in original.interface.items_tree
-           if i.item_type == 'SOCKET' and i.in_out == 'INPUT' and
-           hasattr(sock := getattr(mod.properties.inputs, i.identifier, None), "value")}
-    mod.node_group = group
-    for key, value in old.items():
-        getattr(mod.properties.inputs, key).value = value
-    obj.update_tag()
 
 
 def read_map(image):

@@ -351,6 +351,154 @@ class Sheet {
     return true;
   }
 
+  /* Match |F d| at the guide samples, including sub-cell strokes. The linear
+   * solve above instead used d^T F d at cell centers, before fairing. Keep its
+   * smooth solution as the reference and optimize only the shared displacement.
+   * Derivatives here are those of the same cubic used by at(), in sheet units. */
+  void refine(const double2 fit, const Span<float3> samples, const Span<float2> rest_uv)
+  {
+    struct Stencil {
+      int start_x, start_y;
+      double coeff[16];
+      double2 base;
+      double length;
+    };
+    const auto basis = [](const double t, double b[4], double g[4]) {
+      const double s = 1.0 - t;
+      b[0] = s * s * s / 6.0;
+      b[1] = (4.0 - 6.0 * t * t + 3.0 * t * t * t) / 6.0;
+      b[2] = (4.0 - 6.0 * s * s + 3.0 * s * s * s) / 6.0;
+      b[3] = t * t * t / 6.0;
+      g[0] = -0.5 * s * s;
+      g[1] = -2.0 * t + 1.5 * t * t;
+      g[2] = 2.0 * s - 1.5 * s * s;
+      g[3] = 0.5 * t * t;
+    };
+    /* Fold the extrapolated ghost coefficients into their two real samples. */
+    const auto fold = [](const int n, int &i, double c[4]) {
+      if (i < 0) {
+        c[1] += 2.0 * c[0];
+        c[2] -= c[0];
+        for (int k = 0; k < 3; k++) {
+          c[k] = c[k + 1];
+        }
+        c[3] = 0.0;
+        i++;
+      }
+      if (i + 3 > n) {
+        c[2] += 2.0 * c[3];
+        c[1] -= c[3];
+        for (int k = 3; k > 0; k--) {
+          c[k] = c[k - 1];
+        }
+        c[0] = 0.0;
+        i--;
+      }
+    };
+    std::vector<Stencil> terms;
+    terms.reserve(samples.size());
+    std::vector<double> diagonal(solution_.size(), 0.0);
+    const auto visit = [&](const Stencil &t, auto fn) {
+      for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+          int x = t.start_x + i;
+          if (periodic_) {
+            x = (x + nx_) % nx_;
+          }
+          fn(index(x, t.start_y + j), t.coeff[4 * j + i]);
+        }
+      }
+    };
+    for (const int i : samples.index_range()) {
+      const double2 uv(rest_uv[i]);
+      if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) {
+        return; /* Report invalid coordinates in the caller. */
+      }
+      const Target target(samples[i]);
+      const double angle = 0.5 * std::atan2(target.axis2.y, target.axis2.x);
+      const double2 d(std::cos(angle), std::sin(angle));
+      const double2 p = uv * double2(nx_, ny_);
+      const int x = std::min(nx_ - 1, int(p.x)), y = std::min(ny_ - 1, int(p.y));
+      double u[4], v[4], du[4], dv[4];
+      basis(p.x - x, u, du);
+      basis(p.y - y, v, dv);
+      Stencil &t = terms.emplace_back();
+      t.start_x = x - 1;
+      t.start_y = y - 1;
+      if (!periodic_) {
+        int k = t.start_x;
+        fold(nx_, k, u);
+        fold(nx_, t.start_x, du);
+      }
+      int k = t.start_y;
+      fold(ny_, k, v);
+      fold(ny_, t.start_y, dv);
+      t.base = d * fit;
+      t.length = 1.0 + stretch_ * target.fraction;
+      double norm = 0.0;
+      for (int b = 0; b < 4; b++) {
+        for (int a = 0; a < 4; a++) {
+          const double c = du[a] * v[b] * d.x / step_.x + u[a] * dv[b] * d.y / step_.y;
+          t.coeff[b * 4 + a] = c;
+          norm += std::abs(c);
+        }
+      }
+      visit(t, [&](int id, double c) { diagonal[id] += norm * std::abs(c); });
+    }
+    const double floor = 0.05 * *std::max_element(diagonal.begin(), diagonal.end());
+    if (!(floor > 0.0)) {
+      return;
+    }
+    const Field initial = solution_;
+    Field grad(solution_.size());
+    for (int pass = 0; pass < 30; pass++) {
+      std::fill(grad.begin(), grad.end(), double2(0));
+      for (const Stencil &t : terms) {
+        double2 tangent = t.base;
+        visit(t, [&](int id, double c) { tangent += c * solution_[id]; });
+        const double len = math::length(tangent);
+        const double2 r = tangent * (t.length / std::max(len, 1e-12) - 1.0);
+        visit(t, [&](int id, double c) { grad[id] += c * r; });
+      }
+      constrain(grad);
+      for (size_t k = 0; k < solution_.size(); k++) {
+        solution_[k] += 1.5 * grad[k] / std::max(diagonal[k], floor) +
+                        0.015 * (initial[k] - solution_[k]);
+      }
+    }
+    if (periodic_) {
+      /* A closed course cannot change its circumference. When only half of
+       * it is painted the residual cannot be removed at every sample. Bound
+       * the additional displacement gradient in the seam and interior alike,
+       * preserving the shared C2 field and the original linear solution. */
+      double peak = 0.0;
+      for (int y = 0; y <= ny_; y++) {
+        for (int x = 0; x < nx_; x++) {
+          const int a = index(x, y);
+          const double2 delta = solution_[a] - initial[a];
+          for (int k = 0; k < 2; k++) {
+            if (k == 1 && y == ny_) {
+              continue;
+            }
+            const int b = index(x + (k == 0), y + (k == 1));
+            peak = std::max(peak, math::length(solution_[b] - initial[b] - delta) / step_[k]);
+          }
+        }
+      }
+      constexpr double max_gradient_change = 0.025;
+      if (peak > max_gradient_change) {
+        const double scale = max_gradient_change / peak;
+        for (size_t k = 0; k < solution_.size(); k++) {
+          solution_[k] = initial[k] + scale * (solution_[k] - initial[k]);
+        }
+      }
+    }
+    const double previous = correction_scale_;
+    correction_scale_ = 1.0;
+    limit_compression(fit);
+    correction_scale_ *= previous;
+  }
+
   double correction_scale() const
   {
     return correction_scale_;

@@ -6,7 +6,7 @@
 
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty
-from bpy.types import Operator, Panel, SpaceView3D, WindowManager
+from bpy.types import Operator, SpaceView3D, WindowManager
 
 MODES = (('STRENGTH', "画强度", "Paint the fraction of global stretch"),
          ('DIRECTION', "画方向", "Drag along the desired stretch axis"),
@@ -43,46 +43,11 @@ class OBJECT_OT_knit_prepare(Operator):
     def execute(self, context):
         from . import knit_field as field
         try:
-            field.prepare(context.object)
+            field.prepare(context.object, studio=True)
         except (ValueError, RuntimeError, KeyError) as ex:
             self.report({'ERROR'}, str(ex))
             return {'CANCELLED'}
         return {'FINISHED'}
-
-
-class VIEW3D_PT_knit_paint(Panel):
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'Knit'
-    bl_label = "袜壳拉伸  |  Stretch"
-
-    @classmethod
-    def poll(cls, context):
-        return bool(supported(context))
-
-    def draw(self, context):
-        from . import knit_field as field
-        layout = self.layout
-        mod = field.modifier(context.object)
-        if field.PREVIEW not in mod.node_group.interface.items_tree:
-            layout.operator("object.knit_prepare")
-            return
-        if "布料拉伸 %" in mod.node_group.interface.items_tree:
-            layout.prop(field.control(mod, "布料拉伸 %"), "value", text="布料拉伸 %", slider=True)
-        if "应用局部拉伸" in mod.node_group.interface.items_tree:
-            layout.prop(field.control(mod, "应用局部拉伸"), "value", text="应用局部拉伸")
-        elif any(n.bl_idname == 'GeometryNodeKnitSurfaceGeometry' and
-                 n.inputs["Free Sheet"].default_value for n in mod.node_group.nodes):
-            layout.label(text="自由平片 · 无固定周长")
-        layout.label(text="默认横向 · 沿针织横列")
-        layout.prop(context.window_manager, "knit_radius")
-        layout.prop(context.window_manager, "knit_strength", slider=True)
-        col = layout.column(align=True)
-        for number, (mode, label, _) in enumerate(MODES, 1):
-            col.operator("object.knit_paint", text=str(number)+"   "+label).mode = mode
-        layout.label(text="灰度表示强度，短线表示方向")
-        layout.label(text="Enter 确认    Esc 取消")
-        layout.label(text="确认后更新几何，F12 渲染")
 
 
 class OBJECT_OT_knit_paint(Operator):
@@ -229,7 +194,8 @@ class OBJECT_OT_knit_paint(Operator):
             if event.type in {'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
                 p.end()
                 if not (p.pixels == self.original).all():
-                    field.commit(self.obj, p.pixels)
+                    from .knit_recipe import commit_paint
+                    commit_paint(context, self.obj, p.pixels)
                 self.cancel(context)
                 return {'FINISHED'}
             if event.type == 'LEFTMOUSE':
@@ -266,4 +232,4 @@ class OBJECT_OT_knit_paint(Operator):
             return {'CANCELLED'}
 
 
-classes = (OBJECT_OT_knit_prepare, OBJECT_OT_knit_paint, VIEW3D_PT_knit_paint)
+classes = (OBJECT_OT_knit_prepare, OBJECT_OT_knit_paint)

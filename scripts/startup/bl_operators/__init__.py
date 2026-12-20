@@ -23,6 +23,8 @@ _modules = [
     "file",
     "geometry_nodes",
     "knit_paint",
+    "knit_studio",
+    "knit_workflow",
     "grease_pencil",
     "image",
     "image_as_planes",
@@ -65,6 +67,7 @@ def register():
         bone_selection_sets,
         copy_global_transform,
         knit_paint,
+        knit_workflow,
     )
 
     for mod in _modules_loaded:
@@ -73,6 +76,7 @@ def register():
 
     bone_selection_sets.register()
     knit_paint.register()
+    knit_workflow.register()
     copy_global_transform.register()
 
 
@@ -82,10 +86,12 @@ def unregister():
         bone_selection_sets,
         copy_global_transform,
         knit_paint,
+        knit_workflow,
     )
 
     bone_selection_sets.unregister()
     knit_paint.unregister()
+    knit_workflow.unregister()
     copy_global_transform.unregister()
 
     for mod in reversed(_modules_loaded):
