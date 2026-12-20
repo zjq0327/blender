@@ -19,7 +19,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Filament boundary for Material Output Surface");
   b.add_output<decl::Shader>("Volume"_ustr)
       .translation_context(BLT_I18NCONTEXT_ID_ID)
-      .description("Interior absorption for Material Output Volume");
+      .description("Interior absorption and scattering for Material Output Volume");
 
   b.add_default_layout();
   b.add_input<decl::Color>("Dye Color"_ustr)
@@ -42,6 +42,13 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(1000.0f)
       .description("Index of refraction of the filament relative to air");
   b.add_input<decl::Vector>("Normal"_ustr).hide_value();
+  b.add_input<decl::Float>("Deluster"_ustr)
+      .default_value(0.0f)
+      .subtype(PROP_FACTOR)
+      .min(0.0f)
+      .max(1.0f)
+      .description("Neutral internal scattering, from none to 0.10 per micrometer. "
+                   "Connect Volume to Material Output");
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
 }
 
@@ -65,7 +72,7 @@ void register_node_type_sh_bsdf_filament()
   static bke::bNodeType ntype;
   sh_node_type_base(&ntype, "ShaderNodeBsdfFilament"_ustr, SH_NODE_BSDF_FILAMENT);
   ntype.ui_name = "Filament BSDF";
-  ntype.ui_description = "Dielectric surface and absorbing interior of a closed filament in Cycles";
+  ntype.ui_description = "Dielectric surface, absorption and scattering in a closed filament";
   ntype.enum_name_legacy = "BSDF_FILAMENT";
   ntype.nclass = NODE_CLASS_SHADER;
   ntype.declare = file_ns::node_declare;

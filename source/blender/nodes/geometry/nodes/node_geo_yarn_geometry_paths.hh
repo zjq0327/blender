@@ -78,6 +78,8 @@ struct Section {
   float thickness = 0;
   float spread = 1;
   float compression = 0;
+  /* Zero keeps the reference layout. Only Single Cover deforms its core. */
+  float core_diameter_um = 0;
 };
 
 struct Bundle {
@@ -97,12 +99,11 @@ struct SingleCover {
   double reference_um[count] = {};
   float2 previous[count];
 
-  bool place(const Bundle &bundle,
-             const float angle,
-             const bool first,
-             Section &section,
-             const MutableSpan<float2> centers,
-             std::string &error)
+  bool layout(const Bundle &bundle,
+              const float angle,
+              Section &section,
+              const MutableSpan<float2> centers,
+              std::string &error) const
   {
     if (centers.size() != count || !(section.spread > 0) || !std::isfinite(section.spread)) {
       error = "Single cover requires seven wraps in one bundle and positive spread";
@@ -139,15 +140,35 @@ struct SingleCover {
       centers[j] = p;
       lo = math::min(lo, p - float2(0.5f * d));
       hi = math::max(hi, p + float2(0.5f * d));
-      /* The same sampled layout on a straight, relaxed axis gives each filament its
-       * own rest length. This includes local spreading and changes of radius. */
+    }
+    section.width = hi.x - lo.x;
+    section.thickness = hi.y - lo.y;
+    return true;
+  }
+
+  bool place(const Bundle &bundle,
+             const float angle,
+             const bool first,
+             Section &section,
+             const MutableSpan<float2> centers,
+             std::string &error)
+  {
+    /* A moving orbit must not redefine the relaxed length of any of the seven wraps. */
+    if (!layout(bundle, angle, section, centers, error)) {
+      return false;
+    }
+    for (int j = 1; j < count; j++) {
+      const float2 p = centers[j];
       if (!first) {
         reference_um[j] += std::hypot(ds0_um, math::distance(double2(p), double2(previous[j])));
       }
       previous[j] = p;
     }
-    section.width = hi.x - lo.x;
-    section.thickness = hi.y - lo.y;
+    if (section.core_diameter_um > 0 && section.core_diameter_um != bundle.core_diameter) {
+      Bundle live = bundle;
+      live.core_diameter = section.core_diameter_um;
+      return layout(live, angle, section, centers, error);
+    }
     return true;
   }
 };

@@ -110,13 +110,15 @@ inline bool check(const Span<float3> positions,
                   ClearanceReport &report,
                   const int curves_per_group,
                   const bool cyclic,
-                  const ContactTest &contact_test)
+                  const ContactTest &contact_test,
+                  const Span<float> point_diameters = {})
 {
   using namespace detail;
   report = {};
   min_gap = 0.0f;
   if (count < 1 || curves_per_group < 1 || count % curves_per_group != 0 || samples < 2 ||
-      positions.size() != int64_t(count) * samples || diameters.size() != count)
+      positions.size() != int64_t(count) * samples || diameters.size() != count ||
+      (!point_diameters.is_empty() && point_diameters.size() != positions.size()))
   {
     error = "Invalid filament diameter or sample count";
     return false;
@@ -134,6 +136,15 @@ inline bool check(const Span<float3> positions,
       return false;
     }
     const int first = strand * samples;
+    /* Strand maxima still bound entire BVH branches. Each leaf uses its own capsule. */
+    if (!point_diameters.is_empty()) {
+      for (const float d : point_diameters.slice(first, samples)) {
+        if (!(d > 0.0f && d <= diameter)) {
+          error = "Invalid local diameter on filament " + std::to_string(strand);
+          return false;
+        }
+      }
+    }
     double3 previous(0.0);
     double previous_length = 0.0;
     double inset = 0.0;
@@ -160,7 +171,8 @@ inline bool check(const Span<float3> positions,
           return false;
         }
         /* Each corner consumes radius * tan(turn / 2) on both adjoining segments. */
-        const double next_inset = 0.5 * diameter * std::sqrt((1.0 - cosine) / (1.0 + cosine));
+        const double corner_d = point_diameters.is_empty() ? diameter : point_diameters[start];
+        const double next_inset = 0.5 * corner_d * std::sqrt((1.0 - cosine) / (1.0 + cosine));
         if (next_inset > 0) {
           /* Circumradius of the three sampled centerline points. */
           const double sine = math::length(math::cross(previous, direction));
@@ -190,6 +202,8 @@ inline bool check(const Span<float3> positions,
 
   double contact_sq;
   double best_sq;
+  double max_contact;
+  double pair_gap;
   const auto separated = [&](auto &&recurse, const int a, const int b, const bool same) -> bool {
     const SegmentRange &u = tree[a];
     const SegmentRange &v = tree[b];
@@ -223,10 +237,24 @@ inline bool check(const Span<float3> positions,
                                                         double3(positions[u.start + 1]),
                                                         double3(positions[v.start]),
                                                         double3(positions[v.start + 1]));
-    if (!same) {
+    double local_contact_sq = contact_sq;
+    if (!point_diameters.is_empty()) {
+      /* The larger end ring bounds the whole tapered side face. Using the global maximum
+       * at a leaf would spuriously reject a thin part of the same core. */
+      const auto diameter_at = [&](const int k) -> double {
+        return std::max(point_diameters[k], point_diameters[k + 1]);
+      };
+      const double local_contact = 0.5 * (diameter_at(u.start) + diameter_at(v.start));
+      local_contact_sq = local_contact * local_contact;
+      if (!same) {
+        pair_gap = std::min(pair_gap, std::sqrt(distance_sq) - local_contact);
+        best_sq = (pair_gap + max_contact) * (pair_gap + max_contact);
+      }
+    }
+    else if (!same) {
       best_sq = std::min(best_sq, distance_sq);
     }
-    if (contact_test(distance_sq, contact_sq, same)) {
+    if (contact_test(distance_sq, local_contact_sq, same)) {
       report.first = u.start;
       report.second = v.start;
       error = same ? "Possible self-intersection" : "3D contact or overlap";
@@ -242,15 +270,19 @@ inline bool check(const Span<float3> positions,
     for (int j = i; j < count; j++) {
       /* Convert the global surface gap to a center-distance bound for this pair. */
       const double contact = 0.5 * (double(diameters[i]) + diameters[j]);
+      max_contact = contact;
       contact_sq = contact * contact;
       double &best_gap = i / curves_per_group == j / curves_per_group ? within_gap :
                                                                         report.cross_gap;
       best_sq = (best_gap + contact) * (best_gap + contact);
+      pair_gap = best_gap;
       if (!separated(separated, i * tree_size, j * tree_size, i == j)) {
         return false;
       }
       if (i != j) {
-        best_gap = std::min(best_gap, std::sqrt(best_sq) - contact);
+        best_gap = point_diameters.is_empty() ?
+                       std::min(best_gap, std::sqrt(best_sq) - contact) :
+                       pair_gap;
       }
     }
   }

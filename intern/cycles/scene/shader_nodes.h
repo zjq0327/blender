@@ -717,6 +717,7 @@ class FilamentBsdfNode : public ShaderNode {
 
   NODE_SOCKET_API(float3, dye_color)
   NODE_SOCKET_API(float, dye_strength)
+  NODE_SOCKET_API(float, deluster)
   NODE_SOCKET_API(float, roughness)
   NODE_SOCKET_API(float, IOR)
   NODE_SOCKET_API(float3, normal)

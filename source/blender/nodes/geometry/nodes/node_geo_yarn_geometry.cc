@@ -155,13 +155,18 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Angular spacing multiplier, overridden by the guide's scy_spread point attribute")
       .available(scy);
+  b.add_input<decl::Bool>("Preserve Core Volume"_ustr)
+      .default_value(false)
+      .description("Vary core diameter with local axial stretch and refit the seven wraps. "
+                   "The supplied core diameter refers to the relaxed axis")
+      .available(scy);
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .description("Compatibility output using Filament Geometry and the Sides input");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .description("One polyline per filament with radius, identifiers and material slots");
   b.add_output<decl::Float>("Min Gap (µm)"_ustr)
       .description(
-          "Closest distance between 3D polyline axes minus both radii, zero for one filament");
+          "Smallest segment gap using the larger end radius of each segment, zero for one filament");
   b.add_output<decl::Float>("Current Length (µm)"_ustr)
       .description("Sum of current axis lengths over all guides");
   b.add_output<decl::Float>("Total Turns"_ustr).description("Sum of signed turns over all guides");
@@ -218,6 +223,63 @@ struct YarnProfile {
     }
   }
 
+  /* Stretch is sampled on uniform material intervals. Average over a physical gauge length
+   * before sweeping: mapping the guide to a triangulated surface can introduce abrupt changes
+   * in the segment derivatives. No samples are shared between separate guides. */
+  bool fit_core(const float rest_diameter, const bool cyclic)
+  {
+    const int n = int(stretch.size()) - 1;
+    const double ds = rest_um / n;
+    if (!(ds > 0.0 && std::isfinite(ds))) {
+      return false;
+    }
+    Array<double> values(n);
+    Array<double> scratch(n);
+    for (const int i : IndexRange(n)) {
+      if (!(stretch[i] > 0.0f && std::isfinite(stretch[i]))) {
+        return false;
+      }
+      values[i] = stretch[i];
+    }
+    const auto index = [&](int i) {
+      return cyclic ? (i + n) % n : std::clamp(i, 0, n - 1);
+    };
+    const int radius = int(std::min(double(n / 2), std::floor(0.5 * rest_diameter / ds)));
+    /* Two box filters form a triangular window. Clamped open ends, periodic closed ends. */
+    for (int pass = 0; radius > 0 && pass < 2; pass++) {
+      double sum = 0.0;
+      for (int j = -radius; j <= radius; j++) {
+        sum += values[index(j)];
+      }
+      for (const int i : IndexRange(n)) {
+        scratch[i] = sum / (2 * radius + 1);
+        sum += values[index(i + radius + 1)] - values[index(i - radius)];
+      }
+      std::swap(values, scratch);
+    }
+    /* Average neighboring intervals at a ring. Normalize the integral of the squared
+     * piecewise-linear diameter so smoothing does not create or destroy core volume. */
+    Array<double> factors(n + 1);
+    double volume = 0.0;
+    for (const int i : IndexRange(n + 1)) {
+      const double b = std::sqrt(2.0 / (values[index(i - 1)] + values[index(i)]));
+      factors[i] = b;
+      if (i > 0) {
+        const double a = factors[i - 1];
+        volume += double(stretch[i - 1]) * (a * a + a * b + b * b) / 3.0;
+      }
+    }
+    const double scale = rest_diameter * std::sqrt(n / volume);
+    for (const int i : IndexRange(n + 1)) {
+      const float d = float(scale * factors[i]);
+      if (!(d > 0.0f && std::isfinite(d))) {
+        return false;
+      }
+      sections[i].core_diameter_um = d;
+    }
+    return true;
+  }
+
   void write_attributes(bke::CurvesGeometry &paths,
                         const IndexRange strands,
                         const float phase,
@@ -256,6 +318,9 @@ struct YarnProfile {
     write("yarn_width_um", [&](int, int i) { return sections[i].width; });
     write("yarn_thickness_um", [&](int, int i) { return sections[i].thickness; });
     if (single_cover) {
+      if (sections.first().core_diameter_um > 0) {
+        write("core_diameter_um", [&](int, int i) { return sections[i].core_diameter_um; });
+      }
       write("scy_spread", [&](int, int i) { return sections[i].spread; });
       write("scy_layer", [](int strand, int) { return strand == 0 ? 0 : strand <= 4 ? 1 : 2; });
     }
@@ -561,6 +626,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   const Packing packing = covered ? Compact : params.extract_input<Packing>("Packing"_ustr);
   const int count = scy ? yarn_paths::SingleCover::count :
                           params.extract_input<int>("Filament Count"_ustr);
+  const bool preserve_core = scy && params.extract_input<bool>("Preserve Core Volume"_ustr);
   const bool from_material = params.extract_input<bool>("Use Material Diameter"_ustr);
   float diameter_um = params.extract_input<float>("Diameter (µm)"_ustr);
   const float target = by_width ? params.extract_input<float>("Target Width (µm)"_ustr) : 0;
@@ -661,6 +727,7 @@ static void node_geo_exec(GeoNodeExecParams params)
    * generation and core material assignment. Filament IDs restart per guide. */
   const int strands_num = count * guides;
   Array<float, 37> diameters(strands_num, diameter_um / um_per_bu);
+  Array<float> point_diameters(preserve_core ? total_points : 0, diameter_um / um_per_bu);
   bke::CurvesGeometry paths(total_points, strands_num);
   paths.fill_curve_types(CURVE_TYPE_POLY);
   MutableSpan<int> offsets = paths.offsets_for_write();
@@ -714,6 +781,20 @@ static void node_geo_exec(GeoNodeExecParams params)
       profile.constant_twist(float((reverse ? -1 : 1) * profile.rest_um / pitch));
       if (scy) {
         profile.single_cover->ds0_um = profile.rest_um / segments;
+        if (preserve_core) {
+          if (!profile.fit_core(core_d, cyclic)) {
+            fail(TIP_("Invalid material length or axial stretch for the core"));
+            return;
+          }
+          const int core_index = strands.start();
+          float maximum = 0.0f;
+          for (const int i : IndexRange(samples)) {
+            const float d = profile.sections[i].core_diameter_um / um_per_bu;
+            point_diameters[core_index * samples + i] = d;
+            maximum = std::max(maximum, d);
+          }
+          diameters[core_index] = maximum;
+        }
       }
       else if (wrap_rest == 0 && std::any_of(profile.sections.begin(),
                                              profile.sections.end(),
@@ -808,7 +889,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   float min_gap = 0;
   curve_clearance::ClearanceReport report;
   const bool valid = check_yarn_clearance(
-      paths.positions(), samples, diameters, min_gap, error, report, count, cyclic);
+      paths.positions(), samples, diameters, min_gap, error, report, count, cyclic, point_diameters);
   const auto loops = paths.attributes().lookup<int>("loop_id", bke::AttrDomain::Point);
   const int first = loops && report.first >= 0 ? loops.varray[report.first] : -1;
   const int second = loops && report.second >= 0 ? loops.varray[report.second] : -1;
@@ -857,7 +938,16 @@ static void node_geo_exec(GeoNodeExecParams params)
   if (need_mesh || need_curves) {
     MutableSpan<float> radii = paths.radius_for_write();
     for (const int i : paths.curves_range()) {
-      radii.slice(paths.points_by_curve()[i]).fill(0.5f * diameters[i]);
+      MutableSpan<float> strand = radii.slice(paths.points_by_curve()[i]);
+      if (preserve_core && i % count == 0) {
+        /* Closed paths no longer contain the repeated endpoint used by the clearance test. */
+        for (const int j : strand.index_range()) {
+          strand[j] = 0.5f * point_diameters[i * samples + j];
+        }
+      }
+      else {
+        strand.fill(0.5f * diameters[i]);
+      }
     }
     if (covered) {
       auto indices = paths.attributes_for_write().lookup_or_add_for_write_only_span<int>(

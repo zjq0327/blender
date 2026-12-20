@@ -2413,6 +2413,7 @@ NODE_DEFINE(FilamentBsdfNode)
 
   SOCKET_IN_COLOR(dye_color, "Dye Color", one_float3());
   SOCKET_IN_FLOAT(dye_strength, "Dye Strength", 1.0f);
+  SOCKET_IN_FLOAT(deluster, "Deluster", 0.0f);
   SOCKET_IN_FLOAT(roughness, "Roughness", 0.0f);
   SOCKET_IN_FLOAT(IOR, "IOR", 1.5f);
   SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
@@ -2481,9 +2482,22 @@ void FilamentBsdfNode::expand(ShaderGraph *graph)
   graph->connect(combine->output("Vector"), absorption->input("Vector1"));
   graph->connect(factor->output("Value"), absorption->input("Scale"));
 
+  /* Neutral scattering is independent of dye. The experimental full-scale coefficient is
+   * per micrometer. Clamp linked values too, then convert once to inverse scene units. */
+  constexpr float max_scatter_per_um = 0.10f;
+  ClampNode *amount = graph->create_node<ClampNode>();
+  amount->set_min(0.0f);
+  amount->set_max(1.0f);
+  graph->relink(input("Deluster"), amount->input("Value"));
+  VectorMathNode *scatter = graph->create_node<VectorMathNode>();
+  scatter->set_math_type(NODE_VECTOR_MATH_SCALE);
+  scatter->set_vector1(make_float3(max_scatter_per_um * micrometers_per_unit));
+  graph->connect(amount->output("Result"), scatter->input("Scale"));
+
   VolumeCoefficientsNode *volume = graph->create_node<VolumeCoefficientsNode>();
-  volume->set_scatter_coeffs(zero_float3());
+  volume->set_anisotropy(0.0f);
   volume->set_emission_coeffs(zero_float3());
+  graph->connect(scatter->output("Vector"), volume->input("Scatter Coefficients"));
   graph->connect(absorption->output("Vector"), volume->input("Absorption Coefficients"));
   graph->relink(volume_out, volume->output("Volume"));
 }

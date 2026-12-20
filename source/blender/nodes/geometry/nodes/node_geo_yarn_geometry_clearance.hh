@@ -17,7 +17,8 @@ inline bool check_yarn_clearance(const Span<float3> positions,
                                  std::string &error,
                                  curve_clearance::ClearanceReport &report,
                                  const int strands_per_yarn,
-                                 const bool cyclic)
+                                 const bool cyclic,
+                                 const Span<float> point_diameters = {})
 {
   const auto reject_contact = [](const double distance_sq, const double contact_sq, const bool) {
     return distance_sq <= contact_sq;
@@ -31,7 +32,8 @@ inline bool check_yarn_clearance(const Span<float3> positions,
                                 report,
                                 strands_per_yarn,
                                 cyclic,
-                                reject_contact);
+                                reject_contact,
+                                point_diameters);
 }
 
 }  // namespace blender::nodes::node_geo_yarn_geometry_cc
