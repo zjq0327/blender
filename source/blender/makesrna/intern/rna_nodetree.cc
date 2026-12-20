@@ -10658,6 +10658,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeClosureToList", def_geo_closure_to_list);
   define("GeometryNode", "GeometryNodeClusterByConnected");
   define("GeometryNode", "GeometryNodeClusterByDistance");
+  define("GeometryNode", "GeometryNodeFilamentGeometry");
   define("GeometryNode", "GeometryNodeYarnGeometry");
   define("GeometryNode", "GeometryNodeCollectionChildren");
   define("GeometryNode", "GeometryNodeCollectionInfo");
@@ -10786,6 +10787,8 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeIsViewport");
   define("GeometryNode", "GeometryNodeJoinGeometry");
   define("GeometryNode", "GeometryNodeKnitGeometry");
+  define("GeometryNode", "GeometryNodeKnitSkinBinding");
+  define("GeometryNode", "GeometryNodeKnitSurfaceGeometry");
   define("GeometryNode", "GeometryNodeListGetItem");
   define("GeometryNode", "GeometryNodeListLength");
   define("GeometryNode", "GeometryNodeMaterialSelection");

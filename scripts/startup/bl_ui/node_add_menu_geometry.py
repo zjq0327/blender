@@ -124,6 +124,7 @@ class NODE_MT_gn_curve_operations_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeCurveToPoints")
         self.node_operator(layout, "GeometryNodeCurvesToGreasePencil")
         self.node_operator(layout, "GeometryNodeDeformCurvesOnSurface")
+        self.node_operator(layout, "GeometryNodeFilamentGeometry")
         self.node_operator(layout, "GeometryNodeFillCurve")
         self.node_operator(layout, "GeometryNodeFilletCurve")
         self.node_operator(layout, "GeometryNodeInterpolateCurves")
@@ -151,6 +152,8 @@ class NODE_MT_gn_curve_primitives_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeCurvePrimitiveQuadrilateral")
         self.node_operator(layout, "GeometryNodeCurveStar")
         self.node_operator(layout, "GeometryNodeKnitGeometry")
+        self.node_operator(layout, "GeometryNodeKnitSkinBinding")
+        self.node_operator(layout, "GeometryNodeKnitSurfaceGeometry")
 
         self.draw_assets_for_catalog(layout, self.menu_path)
 

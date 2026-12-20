@@ -175,8 +175,13 @@ static void finish_rows(const Span<int> all_ys,
   });
 }
 
-ReverseUVSampler::ReverseUVSampler(const Span<float2> uv_map, const Span<int3> corner_tris)
-    : uv_map_(uv_map), corner_tris_(corner_tris), lookup_grid_(std::make_unique<LookupGrid>())
+ReverseUVSampler::ReverseUVSampler(const Span<float2> uv_map,
+                                   const Span<int3> corner_tris,
+                                   const bool stable_ties)
+    : uv_map_(uv_map),
+      corner_tris_(corner_tris),
+      stable_ties_(stable_ties),
+      lookup_grid_(std::make_unique<LookupGrid>())
 {
   PRF_scope(ProfileCategory::Default);
   /* A lower resolution means that there will be fewer cells and more triangles in each cell. Fewer
@@ -239,7 +244,7 @@ ReverseUVSampler::Result ReverseUVSampler::sample(const float2 &query_uv) const
 
   float best_dist = FLT_MAX;
   float3 best_bary_weights;
-  int best_tri_index;
+  int best_tri_index = -1;
 
   /* The distance to an edge that is allowed to be inside or outside the triangle. Without this,
    * the lookup can fail for floating point accuracy reasons when the uv is almost exact on an
@@ -282,7 +287,9 @@ ReverseUVSampler::Result ReverseUVSampler::sample(const float2 &query_uv) const
       }
     }
 
-    if (dist < best_dist) {
+    /* The grid merges thread-local rows in arbitrary order. At a shared edge or vertex,
+     * a stored triangle binding must be independent of that ordering. */
+    if (dist < best_dist || (stable_ties_ && dist == best_dist && tri_i < best_tri_index)) {
       best_dist = dist;
       best_bary_weights = bary_weights;
       best_tri_index = tri_i;

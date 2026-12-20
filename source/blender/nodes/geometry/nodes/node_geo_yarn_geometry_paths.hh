@@ -224,12 +224,84 @@ inline bool shape_section(const Bundle &bundle,
 
 }  // namespace yarn_paths
 
+struct SectionFrame {
+  float3 normal;
+  float3 binormal;
+};
+
+/* A cyclic axis repeats point zero for the last integration step. Use the same
+ * centered tangent at both copies, but retain the frame's net rotation. */
+inline bool section_frames(const Span<float3> axis,
+                           const bool cyclic,
+                           const float3 &surface_normal,
+                           MutableSpan<SectionFrame> frames,
+                           std::string &error)
+{
+  Array<float3> edges(axis.size() - 1);
+  for (const int64_t i : edges.index_range()) {
+    float length;
+    edges[i] = math::normalize_and_get_length(axis[i + 1] - axis[i], length);
+    if (!(length > 0.0f) || !std::isfinite(length)) {
+      error = "The axis contains coincident or invalid samples";
+      return false;
+    }
+  }
+
+  float3 previous(0.0f), normal(0.0f);
+  for (const int64_t i : axis.index_range()) {
+    float3 tangent;
+    if (cyclic && (i == 0 || i == axis.size() - 1)) {
+      tangent = math::normalize(edges.last() + edges.first());
+      if (math::length_squared(tangent) < 0.5f) {
+        error = "The seam reverses direction";
+        return false;
+      }
+    }
+    else if (i == 0) {
+      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[0] - edges[1]);
+    }
+    else if (i == axis.size() - 1) {
+      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[i - 1] - edges[i - 2]);
+    }
+    else {
+      if (math::dot(edges[i - 1], edges[i]) < -0.99999f) {
+        error = "The axis reverses direction. Smooth the bend";
+        return false;
+      }
+      tangent = math::normalize(edges[i - 1] + edges[i]);
+    }
+
+    if (i == 0) {
+      /* For a +Y axis start on +X, with positive twist going towards +Z. */
+      float3 up = surface_normal;
+      if (math::length_squared(math::cross(tangent, up)) < 1e-6f) {
+        up = std::abs(tangent.z) < 0.99f ? float3(0, 0, 1) : float3(0, -1, 0);
+      }
+      normal = math::normalize(math::cross(tangent, up));
+    }
+    else {
+      /* Parallel transport by the shortest rotation between consecutive unit tangents. */
+      const float denom = 1.0f + math::dot(previous, tangent);
+      if (denom < 1e-5f) {
+        error = "The axis turns too sharply for a continuous section frame";
+        return false;
+      }
+      normal -= (previous + tangent) * (math::dot(normal, tangent) / denom);
+      normal = math::normalize(normal - tangent * math::dot(normal, tangent));
+    }
+    previous = tangent;
+    frames[i] = {normal, math::cross(normal, tangent)};
+  }
+  return true;
+}
+
 /**
- * The open axis is sampled at equal reference arc lengths. Output stores all samples of filament
+ * The axis is sampled at equal reference arc lengths. Output stores all samples of filament
  * 0, then all samples of filament 1, etc. Section clearance alone does not exclude contact between
  * different sections. Check distances between the finished paths before sweeping.
  */
 inline bool build_yarn_paths(const Span<float3> axis,
+                             const Span<SectionFrame> frames,
                              const int count,
                              const yarn_paths::Bundle &bundle,
                              const MutableSpan<yarn_paths::Section> sections,
@@ -279,50 +351,9 @@ inline bool build_yarn_paths(const Span<float3> axis,
     }
   }
 
-  Array<float3> edges(axis.size() - 1);
-  for (const int64_t i : edges.index_range()) {
-    float length;
-    edges[i] = math::normalize_and_get_length(axis[i + 1] - axis[i], length);
-    if (!(length > 0.0f) || !std::isfinite(length)) {
-      error = "The axis contains coincident or invalid samples";
-      return false;
-    }
-  }
-
-  float3 previous(0.0f), normal(0.0f);
   for (const int64_t i : axis.index_range()) {
-    float3 tangent;
-    if (i == 0) {
-      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[0] - edges[1]);
-    }
-    else if (i == axis.size() - 1) {
-      tangent = edges.size() == 1 ? edges[0] : math::normalize(3.0f * edges[i - 1] - edges[i - 2]);
-    }
-    else {
-      if (math::dot(edges[i - 1], edges[i]) < -0.99999f) {
-        error = "The axis reverses direction. Smooth the bend";
-        return false;
-      }
-      tangent = math::normalize(edges[i - 1] + edges[i]);
-    }
-
-    if (i == 0) {
-      /* For a +Y axis start on +X, with positive twist going towards +Z. */
-      const float3 up = std::abs(tangent.z) < 0.99f ? float3(0, 0, 1) : float3(0, -1, 0);
-      normal = math::normalize(math::cross(tangent, up));
-    }
-    else {
-      /* Parallel transport by the shortest rotation between consecutive unit tangents. */
-      const float denom = 1.0f + math::dot(previous, tangent);
-      if (denom < 1e-5f) {
-        error = "The axis turns too sharply for a continuous section frame";
-        return false;
-      }
-      normal -= (previous + tangent) * (math::dot(normal, tangent) / denom);
-      normal = math::normalize(normal - tangent * math::dot(normal, tangent));
-    }
-    previous = tangent;
-    const float3 binormal = math::cross(normal, tangent);
+    const float3 &normal = frames[i].normal;
+    const float3 &binormal = frames[i].binormal;
     const float t = float(i) / float(axis.size() - 1);
     yarn_paths::Section &section = sections[i];
     if (!(section.gap > 0) || !(section.ratio > 0) ||

@@ -15,7 +15,7 @@
 
 #include "DEG_depsgraph_query.hh"
 
-#include "node_geo_yarn_geometry_clearance.hh"
+#include "node_geo_curve_clearance.hh"
 #include "node_geometry_util.hh"
 
 namespace blender::nodes::node_geo_knit_geometry_cc {
@@ -60,6 +60,11 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(1)
       .max(64)
       .description("Number of intermeshing courses along Y");
+  b.add_input<decl::Bool>("Require Clear Preview"_ustr)
+      .default_value(true)
+      .description(
+          "Reject guides if their circular preview tubes touch. Disable to let downstream "
+          "filaments determine clearance independently");
   b.add_output<decl::Geometry>("Curve"_ustr)
       .description("One continuous open spline per course, with s0_um measured from its start");
   b.add_output<decl::Geometry>("Mesh"_ustr)
@@ -81,6 +86,10 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Smallest discrete circumradius on the sampled guide");
   b.add_output<decl::Int>("Problem Loop"_ustr).description("First unsafe loop, or -1");
   b.add_output<decl::Int>("Other Loop"_ustr).description("Second unsafe loop, or -1");
+  b.add_output<decl::Float>("Fit U"_ustr)
+      .description("Worn width divided by relaxed width, applied once to the control surface");
+  b.add_output<decl::Float>("Fit V"_ustr)
+      .description("Worn sheet height divided by relaxed height, including both outer crowns");
 }
 
 /* One period from the middle of one sinker arc to the next. Translation by the pitch
@@ -136,17 +145,25 @@ static void node_geo_exec(GeoNodeExecParams params)
   const int sides = params.extract_input<int>("Sides"_ustr);
   const int columns = params.extract_input<int>("Columns"_ustr);
   const int rows = params.extract_input<int>("Rows"_ustr);
+  const bool need_mesh = params.output_is_required("Mesh"_ustr);
+  const bool require_clear = params.extract_input<bool>("Require Clear Preview"_ustr);
+  const bool check_preview = require_clear || need_mesh ||
+                             params.output_is_required("Min Gap (µm)"_ustr) ||
+                             params.output_is_required("Min Bend Radius (µm)"_ustr) ||
+                             params.output_is_required("Problem Loop"_ustr) ||
+                             params.output_is_required("Other Loop"_ustr);
   const auto fail = [&](const StringRef message) {
     params.error_message_add(NodeWarningType::Error, message);
     params.set_default_remaining_outputs();
   };
-  if (!(pitch > 0 && spacing > 0 && diameter > 0) || !std::isfinite(pitch + spacing + diameter) ||
+  if (!(pitch > 0 && spacing > 0) || !std::isfinite(pitch + spacing) ||
+      (check_preview && (!(diameter > 0) || !std::isfinite(diameter))) ||
       !(stretch >= 0 && stretch <= 30))
   {
     fail(TIP_("Use finite positive dimensions and a stretch between 0 and 30 percent"));
     return;
   }
-  if (segments < 32 || segments > 1024 || sides < 8 || sides > 128) {
+  if (segments < 32 || segments > 1024 || (need_mesh && (sides < 8 || sides > 128))) {
     fail(TIP_("Choose 32 to 1024 segments and 8 to 128 sides"));
     return;
   }
@@ -157,7 +174,6 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
   const int samples = columns * segments + 1;
   const int point_count = samples * rows;
-  const bool need_mesh = params.output_is_required("Mesh"_ustr);
   const bool respond = params.node().custom1 >= 2;
   if (point_count > 1048576 || (need_mesh && int64_t(point_count) * sides > 8388608)) {
     fail(TIP_("Reduce stitch count, segments per stitch or preview sides for this swatch"));
@@ -171,6 +187,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   /* Cache a single repeat. A stitch shares its last sample with the next one, so
    * no coincident edges, caps or reference-length resets occur inside a course. */
   Array<double3> repeat(segments + 1);
+  Array<double3> relaxed(segments + 1);
   Array<double> rest_arc(segments + 1);
   double current_length = 0.0;
   double3 prev_rest;
@@ -178,6 +195,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   for (const int i : repeat.index_range()) {
     const double u = double(i) / segments - 0.5;
     const double3 p0 = rest.position(u);
+    relaxed[i] = p0;
     repeat[i] = current.position(u);
     if (i > 0) {
       rest_arc[i] = rest_arc[i - 1] + math::distance(prev_rest, p0);
@@ -208,6 +226,13 @@ static void node_geo_exec(GeoNodeExecParams params)
   auto course = attrs.lookup_or_add_for_write_only_span<int>("course_id", domain);
   auto column = attrs.lookup_or_add_for_write_only_span<int>("column_id", domain);
   auto loop = attrs.lookup_or_add_for_write_only_span<int>("loop_id", domain);
+  /* The sheet covers the full repeat width and both outer loop crowns. Keep this
+   * coordinate in material space, independent of the target triangles. */
+  auto uv = attrs.lookup_or_add_for_write_only_span<float2>("knit_uv", domain);
+  auto rest_pos = attrs.lookup_or_add_for_write_only_span<float3>("knit_rest_position", domain);
+  auto rest_uv = attrs.lookup_or_add_for_write_only_span<float2>("knit_rest_uv", domain);
+  const double sheet_height = (rows - 1) * current.spacing + current.height;
+  const double rest_height = (rows - 1) * rest.spacing + rest.height;
   for (const int row : guide.curves_range()) {
     /* In phase across rows, the crown passes in front of the next row's legs
      * and the legs pass behind its sinkers. Do not flatten or stagger the Z wave. */
@@ -217,7 +242,14 @@ static void node_geo_exec(GeoNodeExecParams params)
       const int local = i - col * segments;
       const int index = row * samples + i;
       const double x = (col - 0.5 * (columns - 1)) * current.pitch;
+      const double3 p0 = relaxed[local] + double3((col - 0.5 * (columns - 1)) * rest.pitch,
+                                                  (row - 0.5 * (rows - 1)) * rest.spacing,
+                                                  0.0);
+      rest_pos.span[index] = float3(p0 / um_per_bu);
+      rest_uv.span[index] = float2(0.5 + p0.x / (columns * rest.pitch), 0.5 + p0.y / rest_height);
       points[index] = float3((repeat[local] + double3(x, y, 0.0)) / um_per_bu);
+      uv.span[index] = float2(0.5 + (x + repeat[local].x) / (columns * current.pitch),
+                              0.5 + (y + repeat[local].y) / sheet_height);
       reference.span[index] = float(col * rest_length + rest_arc[local]);
       yarn.span[index] = row;
       course.span[index] = row;
@@ -230,6 +262,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   course.finish();
   column.finish();
   loop.finish();
+  uv.finish();
+  rest_pos.finish();
+  rest_uv.finish();
 
   /* Material-space tags let Yarn Geometry update the bundle without scaling
    * the single filaments or applying another stretch. Keep legacy files intact. */
@@ -248,12 +283,20 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
 
   const float diameter_bu = float(diameter / um_per_bu);
-  const Array<float> diameters(rows, diameter_bu);
   float gap = 0.0f;
   std::string error;
-  node_geo_yarn_geometry_cc::ClearanceReport report;
-  const bool valid = node_geo_yarn_geometry_cc::check_yarn_clearance(
-      points, rows, samples, diameters, gap, error, report, 1);
+  curve_clearance::ClearanceReport report;
+  bool valid = true;
+  if (check_preview) {
+    /* The preview tube is a proxy. It can be larger than the yarn in the actual contact
+     * direction. Never emit an unsafe preview, but allow a guide-only pipeline to proceed. */
+    const Array<float> diameters(rows, diameter_bu);
+    const auto preview_contact = [](const double distance_sq,
+                                    const double contact_sq,
+                                    const bool) { return distance_sq <= contact_sq; };
+    valid = curve_clearance::check(
+        points, rows, samples, diameters, gap, error, report, 1, false, preview_contact);
+  }
   const auto loop_id = [&](const int i) {
     return i < 0 ? -1 : (i / samples) * columns + std::min((i % samples) / segments, columns - 1);
   };
@@ -264,7 +307,8 @@ static void node_geo_exec(GeoNodeExecParams params)
     if (second >= 0) {
       message += " and loop " + std::to_string(second);
     }
-    params.error_message_add(NodeWarningType::Error, message + ": " + error);
+    params.error_message_add(require_clear ? NodeWarningType::Error : NodeWarningType::Warning,
+                             message + ": " + error);
   }
   params.set_output("Problem Loop"_ustr, first);
   params.set_output("Other Loop"_ustr, second);
@@ -280,7 +324,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                           GeometrySet());
   }
   if (params.output_is_required("Curve"_ustr)) {
-    if (!valid && respond) {
+    if (!valid && respond && require_clear) {
       params.set_default_remaining_outputs();
       return;
     }
@@ -294,6 +338,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   params.set_output("Loop Height (µm)"_ustr, float(current.height));
   params.set_output("Course Length (µm)"_ustr, float(current_length * columns));
   params.set_output("Swatch Width (µm)"_ustr, float(current.pitch * columns));
+  params.set_output("Fit U"_ustr, float(current.pitch / rest.pitch));
+  params.set_output("Fit V"_ustr, float(sheet_height / rest_height));
 }
 
 static void node_register()

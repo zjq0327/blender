@@ -11,10 +11,8 @@
 #include "BLI_set.hh"
 
 #include "BKE_attribute.hh"
-#include "BKE_curve_to_mesh.hh"
 #include "BKE_curves.hh"
 #include "BKE_material.hh"
-#include "BKE_mesh.hh"
 #include "BKE_node_runtime.hh"
 
 #include "DNA_material_types.h"
@@ -26,6 +24,7 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
+#include "node_geo_filament_geometry.hh"
 #include "node_geo_yarn_geometry_clearance.hh"
 #include "node_geo_yarn_geometry_paths.hh"
 #include "node_geometry_util.hh"
@@ -57,7 +56,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Curve"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Curve)
-      .description("Open guides with independent reference length, yarn ID and section profiles");
+      .description("Open guides or periodic courses from Knit Surface Geometry");
   b.add_input<decl::Material>("Material"_ustr)
       .description("Material of the ordinary filaments or outer wraps");
   b.add_input<decl::Menu>("Packing"_ustr)
@@ -98,8 +97,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(-float(M_PI))
       .max(float(M_PI))
       .description("Arc angle when no guide is connected");
-  b.add_input<decl::Int>("Segments"_ustr).default_value(96).min(2).max(1024);
-  b.add_input<decl::Int>("Sides"_ustr).default_value(96).min(8).max(512);
+  b.add_input<decl::Int>("Segments"_ustr).default_value(96).min(2).max(16384);
+  b.add_input<decl::Int>("Sides"_ustr)
+      .default_value(96)
+      .min(8)
+      .max(512)
+      .description("Profile resolution of the Mesh output only");
   b.add_input<decl::Float>("Stretch"_ustr)
       .subtype(PROP_PERCENTAGE)
       .default_value(0.0f)
@@ -152,8 +155,10 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Angular spacing multiplier, overridden by the guide's scy_spread point attribute")
       .available(scy);
-  b.add_output<decl::Geometry>("Mesh"_ustr).description("Separate capped filament tubes");
-  b.add_output<decl::Geometry>("Curves"_ustr).description("One centerline per filament");
+  b.add_output<decl::Geometry>("Mesh"_ustr)
+      .description("Compatibility output using Filament Geometry and the Sides input");
+  b.add_output<decl::Geometry>("Curves"_ustr)
+      .description("One polyline per filament with radius, identifiers and material slots");
   b.add_output<decl::Float>("Min Gap (µm)"_ustr)
       .description(
           "Closest distance between 3D polyline axes minus both radii, zero for one filament");
@@ -185,6 +190,7 @@ struct YarnProfile {
   double length_um;
   double total_turns = 0.0;
   double max_rate = 0.0;
+  float3 surface_normal = float3(0);
   /* Point indices for discrete attributes on an incoming poly guide. */
   Array<int> source_indices;
   Array<float> rotations;
@@ -272,13 +278,33 @@ static bool sample_guide(const Curves &guide,
 {
   const bke::CurvesGeometry &curves = guide.geometry.wrap();
   const IndexRange controls = curves.points_by_curve()[index];
-  const Span<float3> points = curves.evaluated_positions().slice(
+  Span<float3> points = curves.evaluated_positions().slice(
       curves.evaluated_points_by_curve()[index]);
-  if (curves.cyclic()[index] || points.size() < 2) {
-    error = "Each guide must be an open, non-degenerate spline";
+  if (points.size() < 2) {
+    error = "Each guide must be a non-degenerate spline";
     return false;
   }
   const bke::AttributeAccessor attrs = curves.attributes();
+  if (const auto normals = attrs.lookup<float3>("knit_normal", bke::AttrDomain::Point)) {
+    profile.surface_normal = normals.varray[controls.start()];
+  }
+  const bool cyclic = curves.cyclic()[index];
+  Array<float3> unrolled;
+  float period = 0.0f;
+  if (cyclic) {
+    const auto lengths = attrs.lookup<float>("knit_period_um", bke::AttrDomain::Curve);
+    if (!lengths || !attrs.contains("s0_um") || attrs.contains("twist_turns_per_mm") ||
+        curves.curve_types()[index] != CURVE_TYPE_POLY || points.size() < 3 || axis.size() < 4)
+    {
+      error = "A closed guide needs a periodic knit polyline, uniform twist and at least 3 segments";
+      return false;
+    }
+    period = lengths.varray[index];
+    unrolled.reinitialize(points.size() + 1);
+    unrolled.as_mutable_span().drop_back(1).copy_from(points);
+    unrolled.last() = points.first();
+    points = unrolled;
+  }
   if (const auto meta = attrs.lookup_meta_data("yarn_id")) {
     if (meta->data_type != bke::AttrType::Int32) {
       error = "yarn_id must be an integer";
@@ -311,9 +337,15 @@ static bool sample_guide(const Curves &guide,
       return false;
     }
     const VArraySpan<float> values = *attrs.lookup<float>(name);
-    curves.ensure_can_interpolate_to_evaluated();
-    curves.interpolate_to_evaluated(
-        index, GSpan(Span<float>(values).slice(controls)), GMutableSpan(dst));
+    if (cyclic) {
+      dst.drop_back(1).copy_from(Span<float>(values).slice(controls));
+      dst.last() = dst.first() + (name == "s0_um" ? period : 0.0f);
+    }
+    else {
+      curves.ensure_can_interpolate_to_evaluated();
+      curves.interpolate_to_evaluated(
+          index, GSpan(Span<float>(values).slice(controls)), GMutableSpan(dst));
+    }
     for (const float v : dst) {
       if (!std::isfinite(v)) {
         return false;
@@ -417,7 +449,8 @@ static bool sample_guide(const Curves &guide,
     if (!profile.source_indices.is_empty()) {
       /* A boundary belongs to its outgoing stitch. Snap float round-off at the seam. */
       const double tolerance = 2 * std::numeric_limits<float>::epsilon() * profile.rest_um;
-      profile.source_indices[i] = controls.start() + (rest[next] - s0 <= tolerance ? next : prev);
+      const int source = rest[next] - s0 <= tolerance ? next : prev;
+      profile.source_indices[i] = controls.start() + (cyclic && source == controls.size() ? 0 : source);
     }
     auto &section = profile.sections[i];
     const auto at = [&](Span<float> values, float fallback) {
@@ -471,45 +504,6 @@ static void sample_arc(const float length, const float bend, const MutableSpan<f
     axis[i] = float3(
         radius * (2 * half * half - quarter * quarter), radius * std::sin(bend * t), 0);
   }
-}
-
-static Mesh *sweep(const bke::CurvesGeometry &paths, const int sides, const Span<float> diameters)
-{
-  bke::CurvesGeometry profile(sides, 1);
-  profile.fill_curve_types(CURVE_TYPE_POLY);
-  profile.cyclic_for_write()[0] = true;
-  MutableSpan<float3> circle = profile.positions_for_write();
-  for (const int i : circle.index_range()) {
-    const float angle = 2.0f * std::numbers::pi_v<float> * float(i) / float(sides);
-    circle[i] = (0.5f * diameters.last()) * float3(std::cos(angle), std::sin(angle), 0);
-  }
-  if (diameters.first() == diameters.last()) {
-    return bke::curve_to_mesh_sweep(paths, profile, {}, true);
-  }
-  Array<float> scales(paths.points_num(), 1.0f);
-  for (const int strand : paths.curves_range()) {
-    scales.as_mutable_span()
-        .slice(paths.points_by_curve()[strand])
-        .fill(diameters[strand] / diameters.last());
-  }
-  return bke::curve_to_mesh_sweep(paths, profile, VArray<float>::from_span(scales), true);
-}
-
-static bool material_diameter(Material *material, float &diameter)
-{
-  if (!material) {
-    return true;
-  }
-  if (!material->nodetree) {
-    return false;
-  }
-  material->nodetree->ensure_topology_cache();
-  const auto shaders = material->nodetree->nodes_by_type("ShaderNodeBsdfFilament"_ustr);
-  if (shaders.size() != 1 || shaders.first()->is_muted()) {
-    return false;
-  }
-  diameter = shaders.first()->custom3;
-  return true;
 }
 
 /* Arc lengths are measured on each generated polyline, including on curved guides.
@@ -580,14 +574,17 @@ static void node_geo_exec(GeoNodeExecParams params)
   const float bend = params.extract_input<float>("Bend"_ustr);
   const int segments = params.extract_input<int>("Segments"_ustr);
   const int sides = params.extract_input<int>("Sides"_ustr);
+  const bool need_mesh = params.output_is_required("Mesh"_ustr);
   const double scale = 1.0 + params.extract_input<float>("Stretch"_ustr) / 100.0;
   const int yarn_id = params.extract_input<int>("Yarn ID"_ustr);
   const auto fail = [&](const StringRef message) {
     params.error_message_add(NodeWarningType::Error, message);
     params.set_default_remaining_outputs();
   };
-  if (count < 1 || count > 37 || segments < 2 || segments > 1024 || sides < 8 || sides > 512) {
-    fail(TIP_("Choose 1 to 37 filaments, 2 to 1024 segments and 8 to 512 sides"));
+  if (count < 1 || count > 37 || segments < 2 || segments > 16384 ||
+      (need_mesh && (sides < 8 || sides > 512)))
+  {
+    fail(TIP_("Choose 1 to 37 filaments, 2 to 16384 segments and 8 to 512 sides"));
     return;
   }
   Material *core = covered ? params.extract_input<Material *>("Core Material"_ustr) : nullptr;
@@ -603,8 +600,8 @@ static void node_geo_exec(GeoNodeExecParams params)
                                 0;
   const bool reverse = covered && params.extract_input<bool>("Reverse Wrap"_ustr);
   const float wrap_rest = covered ? params.extract_input<float>("Wrap Rest Length (µm)"_ustr) : 0;
-  if (from_material &&
-      (!material_diameter(material, diameter_um) || !material_diameter(core, core_d)))
+  if (from_material && (!filament::read_material_diameter(material, diameter_um) ||
+                        !filament::read_material_diameter(core, core_d)))
   {
     fail(TIP_(
         "Use exactly one unmuted Filament BSDF per material or disable Use Material Diameter"));
@@ -631,12 +628,26 @@ static void node_geo_exec(GeoNodeExecParams params)
   const Curves *guide = input.get_curves();
   const int guides = guide ? guide->geometry.wrap().curves_num() : 1;
   if (guides < 1 || !(scale > 0.0) || !std::isfinite(scale)) {
-    fail(TIP_("Supply an open guide and a positive axial scale"));
+    fail(TIP_("Supply a guide and a positive axial scale"));
+    return;
+  }
+  const bool cyclic = guide && guide->geometry.wrap().cyclic()[0];
+  if (guide && !guide->geometry.wrap().cyclic().is_single()) {
+    const VArray<bool> flags = guide->geometry.wrap().cyclic();
+    for (const int row : IndexRange(guides)) {
+      if (flags[row] != cyclic) {
+        fail(TIP_("Use separate Yarn Geometry nodes for open and closed courses"));
+        return;
+      }
+    }
+  }
+  if (cyclic && packing == Realistic) {
+    fail(TIP_("Use a periodic packing without random migration on closed courses"));
     return;
   }
   const int64_t total_points = int64_t(guides) * count * samples;
   if (int64_t(guides) * count > 2048 || total_points > 1048576 ||
-      (guides > 1 && params.output_is_required("Mesh"_ustr) && total_points * sides > 8388608))
+      (need_mesh && total_points * sides > 8388608))
   {
     fail(TIP_("Reduce guide count, segments or sides for this yarn mesh"));
     return;
@@ -714,6 +725,31 @@ static void node_geo_exec(GeoNodeExecParams params)
         return;
       }
     }
+    Array<SectionFrame> frames(samples);
+    if (!section_frames(axis, cyclic, profile.surface_normal, frames, error)) {
+      fail("Guide " + std::to_string(row) + ": " + error);
+      return;
+    }
+    if (cyclic) {
+      /* Parallel transport may rotate the frame around a closed guide. Pick the
+       * nearest compatible winding and distribute the residual over rest length. */
+      const float3 n = frames.first().normal;
+      const double fraction = std::atan2(math::dot(n, frames.last().binormal),
+                                         math::dot(n, frames.last().normal)) /
+                              (2.0 * std::numbers::pi);
+      const double adjusted = std::round(profile.total_turns - fraction) + fraction;
+      profile.constant_twist(float(adjusted));
+      if (covered) {
+        if (std::abs(adjusted) < 1e-7) {
+          fail(TIP_("The course is too short for a full wrap"));
+          return;
+        }
+        profile.wrap_pitch = float(profile.rest_um / std::abs(adjusted));
+        if (scy) {
+          profile.single_cover->pitch_um = profile.wrap_pitch;
+        }
+      }
+    }
     if (!std::isfinite(profile.total_turns) || !std::isfinite(float(profile.length_um)) ||
         !std::isfinite(float(profile.max_rate)))
     {
@@ -732,6 +768,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     MutableSpan<float3> positions = paths.positions_for_write().slice(row * count * samples,
                                                                       count * samples);
     if (!build_yarn_paths(axis,
+                          frames,
                           count,
                           bundle,
                           profile.sections,
@@ -746,6 +783,16 @@ static void node_geo_exec(GeoNodeExecParams params)
       fail("Guide " + std::to_string(row) + ": " + error);
       return;
     }
+    if (cyclic) {
+      for (const int j : IndexRange(count)) {
+        MutableSpan<float3> path = positions.slice(j * samples, samples);
+        if (math::distance(path.first(), path.last()) > 0.01f * diameters[strands.start() + j]) {
+          fail(TIP_("Filament cross section is discontinuous at the seam"));
+          return;
+        }
+        path.last() = path.first();
+      }
+    }
     profile.write_attributes(paths, strands, phase, guide);
     if (covered) {
       wrap_length += measure_covered(paths, strands, profile, bundle, wrap_rest);
@@ -759,9 +806,9 @@ static void node_geo_exec(GeoNodeExecParams params)
     revolutions += std::abs(profile.total_turns);
   }
   float min_gap = 0;
-  ClearanceReport report;
+  curve_clearance::ClearanceReport report;
   const bool valid = check_yarn_clearance(
-      paths.positions(), strands_num, samples, diameters, min_gap, error, report, count);
+      paths.positions(), samples, diameters, min_gap, error, report, count, cyclic);
   const auto loops = paths.attributes().lookup<int>("loop_id", bke::AttrDomain::Point);
   const int first = loops && report.first >= 0 ? loops.varray[report.first] : -1;
   const int second = loops && report.second >= 0 ? loops.varray[report.second] : -1;
@@ -783,6 +830,17 @@ static void node_geo_exec(GeoNodeExecParams params)
     fail(error);
     return;
   }
+  if (cyclic) {
+    /* Drop the duplicated integration endpoint before sweeping. The final edge
+     * joins the first ring of the same filament, without caps or extra faces. */
+    Array<int> ends(strands_num);
+    for (const int strand : IndexRange(strands_num)) {
+      ends[strand] = (strand + 1) * samples - 1;
+    }
+    IndexMaskMemory memory;
+    paths.remove_points(IndexMask::from_indices(ends.as_span(), memory), {});
+    paths.cyclic_for_write().fill(true);
+  }
   if (covered) {
     params.set_output("Core Length (µm)"_ustr, float(length));
     params.set_output("Wrap Length (µm)"_ustr, float(wrap_length));
@@ -793,27 +851,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   params.set_output("Total Turns"_ustr, float(winding));
   params.set_output("Pitch (µm)"_ustr, revolutions > 1e-12 ? float(length / revolutions) : 0.0f);
   params.set_output("Min Gap (µm)"_ustr, min_gap * um_per_bu);
-  if (params.output_is_required("Mesh"_ustr)) {
-    Mesh *mesh = sweep(paths, sides, diameters);
-    if (mesh && covered) {
-      BKE_id_material_eval_assign(&mesh->id, 2, core);
-      /* Assign faces directly, including both caps. Each swept tube has its own vertices. */
-      const OffsetIndices faces = mesh->faces();
-      const Span<int> vertices = mesh->corner_verts();
-      auto indices = mesh->attributes_for_write().lookup_or_add_for_write_only_span<int>(
-          "material_index", bke::AttrDomain::Face);
-      for (const int i : faces.index_range()) {
-        const int strand = vertices[faces[i].start()] / (samples * sides);
-        indices.span[i] = strand % count == 0 ? 1 : 0;
-      }
-      indices.finish();
-    }
-    if (mesh && material) {
-      BKE_id_material_eval_assign(&mesh->id, 1, material);
-    }
-    params.set_output("Mesh"_ustr, GeometrySet::from_mesh(mesh));
-  }
-  if (params.output_is_required("Curves"_ustr)) {
+  /* Keep one public boundary for both paths. No packing or guide metadata is needed
+   * by the sweep. A mesh-only graph also owns the temporary curves through GeometrySet. */
+  const bool need_curves = params.output_is_required("Curves"_ustr);
+  if (need_mesh || need_curves) {
     MutableSpan<float> radii = paths.radius_for_write();
     for (const int i : paths.curves_range()) {
       radii.slice(paths.points_by_curve()[i]).fill(0.5f * diameters[i]);
@@ -834,7 +875,20 @@ static void node_geo_exec(GeoNodeExecParams params)
     if (material) {
       BKE_id_material_eval_assign(&curves->id, 1, material);
     }
-    params.set_output("Curves"_ustr, GeometrySet::from_curves(curves));
+    GeometrySet lines = GeometrySet::from_curves(curves);
+    if (need_mesh) {
+      Mesh *mesh = filament::sweep(*curves, sides, error);
+      if (mesh) {
+        params.set_output("Mesh"_ustr, GeometrySet::from_mesh(mesh));
+      }
+      else {
+        params.error_message_add(NodeWarningType::Error, error);
+        params.set_output("Mesh"_ustr, GeometrySet());
+      }
+    }
+    if (need_curves) {
+      params.set_output("Curves"_ustr, std::move(lines));
+    }
   }
 }
 

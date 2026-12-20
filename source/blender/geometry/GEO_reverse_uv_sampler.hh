@@ -22,10 +22,12 @@ class ReverseUVSampler {
   Span<float2> uv_map_;
   Span<int3> corner_tris_;
   int resolution_;
+  bool stable_ties_;
   std::unique_ptr<LookupGrid> lookup_grid_;
 
  public:
-  ReverseUVSampler(Span<float2> uv_map, Span<int3> corner_tris);
+  /** When storing a binding, prefer the lowest triangle index for equally good hits. */
+  ReverseUVSampler(Span<float2> uv_map, Span<int3> corner_tris, bool stable_ties = false);
   ~ReverseUVSampler();
 
   enum class ResultType {
