@@ -77,6 +77,7 @@ struct Section {
   float width = 0;
   float thickness = 0;
   float spread = 1;
+  float compression = 0;
 };
 
 struct Bundle {
@@ -350,6 +351,22 @@ inline bool build_yarn_paths(const Span<float3> axis,
     const float s = std::sin(section.angle);
     const float3 u = c * normal + s * binormal;
     const float3 v = c * binormal - s * normal;
+    if (section.compression > 0.0f && !covered && count > 1) {
+      /* Project the swatch normal into the transported section. Only move the centers:
+       * the swept radius, twist integral and axis stay unchanged. */
+      float2 thickness(u.z, v.z);
+      if (math::length_squared(thickness) > 1e-8f) {
+        thickness = math::normalize(thickness);
+        float2 lo(0.0f), hi(0.0f);
+        for (float2 &p : centers) {
+          p -= thickness * (math::dot(p, thickness) * section.compression);
+          lo = math::min(lo, p);
+          hi = math::max(hi, p);
+        }
+        section.width = hi.x - lo.x + bundle.diameter;
+        section.thickness = hi.y - lo.y + bundle.diameter;
+      }
+    }
     for (int j = 0; j < count; j++) {
       positions[j * axis.size() + i] = axis[i] +
                                        (centers[j].x * u + centers[j].y * v) / bundle.um_per_bu;

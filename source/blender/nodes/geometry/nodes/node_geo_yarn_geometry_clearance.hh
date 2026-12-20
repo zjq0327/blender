@@ -85,6 +85,15 @@ inline void build_tree(const Span<float3> points,
 
 }  // namespace yarn_clearance
 
+/* Indices address points in the flattened array, including the segment start
+ * on each side of a collision. All distances use the input coordinate system. */
+struct ClearanceReport {
+  int first = -1;
+  int second = -1;
+  double bend_radius = std::numeric_limits<double>::infinity();
+  double cross_gap = std::numeric_limits<double>::infinity();
+};
+
 /** Compute the minimum centerline separation minus both radii across distinct filaments.
  * Each swept side face lies inside its segment capsule. Reject possible nonlocal self-contact
  * separately, without counting the overlap of neighboring capsules as inter-filament contact. */
@@ -93,9 +102,12 @@ inline bool check_yarn_clearance(const Span<float3> positions,
                                  const int samples,
                                  const Span<float> diameters,
                                  float &min_gap,
-                                 std::string &error)
+                                 std::string &error,
+                                 ClearanceReport &report,
+                                 const int strands_per_yarn)
 {
   using namespace yarn_clearance;
+  report = {};
   min_gap = 0.0f;
   if (count < 1 || samples < 2 || positions.size() != int64_t(count) * samples ||
       diameters.size() != count)
@@ -107,7 +119,7 @@ inline bool check_yarn_clearance(const Span<float3> positions,
   const int tree_size = segments * 2 - 1;
   Array<SegmentRange> tree(count * tree_size);
   Array<double> angle(positions.size());
-  double best_gap = std::numeric_limits<double>::infinity();
+  double within_gap = std::numeric_limits<double>::infinity();
 
   for (const int strand : IndexRange(count)) {
     const double diameter = diameters[strand];
@@ -121,6 +133,7 @@ inline bool check_yarn_clearance(const Span<float3> positions,
     double inset = 0.0;
     angle[first] = 0.0;
     for (const int i : IndexRange(first, segments)) {
+      report.first = i;
       const double3 delta = double3(positions[i + 1]) - double3(positions[i]);
       const double length = math::length(delta);
       if (!std::isfinite(length) || length <= 1e-12 * diameter) {
@@ -138,6 +151,14 @@ inline bool check_yarn_clearance(const Span<float3> positions,
         }
         /* Each corner consumes radius * tan(turn / 2) on both adjoining segments. */
         const double next_inset = 0.5 * diameter * std::sqrt((1.0 - cosine) / (1.0 + cosine));
+        if (next_inset > 0) {
+          /* Circumradius of the three sampled centerline points. */
+          const double sine = math::length(math::cross(previous, direction));
+          const double chord = math::length(previous_length * previous + delta);
+          const double radius = sine > 0 ? 0.5 * chord / sine :
+                                           std::numeric_limits<double>::infinity();
+          report.bend_radius = std::min(report.bend_radius, radius);
+        }
         if (inset + next_inset >= previous_length || next_inset >= length) {
           error = "A bend is too tight for the filament diameter at filament " +
                   std::to_string(strand) + ", segment " + std::to_string(i - first);
@@ -183,6 +204,8 @@ inline bool check_yarn_clearance(const Span<float3> positions,
       best_sq = std::min(best_sq, distance_sq);
     }
     if (distance_sq <= contact_sq) {
+      report.first = u.start;
+      report.second = v.start;
       error = same ? "Possible self-intersection" : "3D contact or overlap";
       error += " at filament " + std::to_string(u.start / samples) + ", segment " +
                std::to_string(u.start % samples) + " and filament " +
@@ -197,6 +220,8 @@ inline bool check_yarn_clearance(const Span<float3> positions,
       /* Convert the global surface gap to a center-distance bound for this pair. */
       const double contact = 0.5 * (double(diameters[i]) + diameters[j]);
       contact_sq = contact * contact;
+      double &best_gap = i / strands_per_yarn == j / strands_per_yarn ? within_gap :
+                                                                        report.cross_gap;
       best_sq = (best_gap + contact) * (best_gap + contact);
       if (!separated(separated, i * tree_size, j * tree_size, i == j)) {
         return false;
@@ -207,8 +232,9 @@ inline bool check_yarn_clearance(const Span<float3> positions,
     }
   }
   if (count > 1) {
-    min_gap = float(best_gap);
+    min_gap = float(std::min(within_gap, report.cross_gap));
   }
+  report.first = -1;
   return true;
 }
 

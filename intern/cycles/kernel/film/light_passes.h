@@ -625,7 +625,7 @@ ccl_device_inline void film_write_holdout(KernelGlobals kg,
 }
 
 #ifndef __KERNEL_GPU__
-/* Diagnostic color AOVs for a camera along -Z in a unit world without NEE.
+/* Diagnostic color AOVs for a flat XY swatch viewed from +Z in a unit world without NEE.
  * Use the same weighted contribution as Combined. The directional and count
  * partitions overlap, and TTRTT is a subset of ThreePlus. */
 ccl_device_inline void film_write_yarn_background(KernelGlobals kg,
@@ -644,10 +644,30 @@ ccl_device_inline void film_write_yarn_background(KernelGlobals kg,
   if (counts[path.count] != PASS_UNUSED) {
     film_write_pass_float4(buffer + counts[path.count], color);
   }
-  const int side = INTEGRATOR_STATE(state, ray, D).z > 0 ? film.pass_yarn_front :
-                                                          film.pass_yarn_back;
+  const float3 direction = INTEGRATOR_STATE(state, ray, D);
+  const int side = direction.z > 0 ? film.pass_yarn_front : film.pass_yarn_back;
   if (side != PASS_UNUSED) {
     film_write_pass_float4(buffer + side, color);
+  }
+  if (direction.z <= 0 && kernel_data.cam.type == CAMERA_ORTHOGRAPHIC) {
+    /* Classify by path history and separately by exit direction. A path can reach the
+     * far side by external reflections alone. Do not count that as entering a fiber. */
+    if (path.count != 0) {
+      const int pass = INTEGRATOR_STATE(state, path, transmission_bounce) > 0 ?
+                           film.pass_knit_through :
+                           film.pass_knit_redirect;
+      if (pass != PASS_UNUSED) {
+        film_write_pass_float4(buffer + pass, color);
+      }
+    }
+    const Transform &cam = kernel_data.cam.cameratoworld;
+    const float3 axis = normalize(make_float3(cam.x.z, cam.y.z, cam.z.z));
+    /* Half angle of 2.5 degrees around the undeviated orthographic camera ray. */
+    const int cone = dot(direction, axis) >= 0.99904822158f ? film.pass_knit_direct :
+                                                            film.pass_knit_diffuse;
+    if (cone != PASS_UNUSED) {
+      film_write_pass_float4(buffer + cone, color);
+    }
   }
   if (film.pass_yarn_ttrtt != PASS_UNUSED && path.ttrtt && path.events == 5 &&
       INTEGRATOR_STATE(state, path, bounce) == 5)

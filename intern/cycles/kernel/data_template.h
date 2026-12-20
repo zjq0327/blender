@@ -149,6 +149,10 @@ KERNEL_STRUCT_MEMBER(film, int, pass_yarn_three_plus)
 KERNEL_STRUCT_MEMBER(film, int, pass_yarn_ttrtt)
 KERNEL_STRUCT_MEMBER(film, int, pass_yarn_front)
 KERNEL_STRUCT_MEMBER(film, int, pass_yarn_back)
+KERNEL_STRUCT_MEMBER(film, int, pass_knit_through)
+KERNEL_STRUCT_MEMBER(film, int, pass_knit_redirect)
+KERNEL_STRUCT_MEMBER(film, int, pass_knit_direct)
+KERNEL_STRUCT_MEMBER(film, int, pass_knit_diffuse)
 /* Light groups. */
 KERNEL_STRUCT_MEMBER(film, int, pass_lightgroup)
 /* Baking. */

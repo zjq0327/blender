@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <optional>
+
+#include "BLI_set.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_curve_to_mesh.hh"
@@ -54,8 +57,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Curve"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Curve)
-      .description(
-          "One open guide with optional reference, twist and cross-section point attributes");
+      .description("Open guides with independent reference length, yarn ID and section profiles");
   b.add_input<decl::Material>("Material"_ustr)
       .description("Material of the ordinary filaments or outer wraps");
   b.add_input<decl::Menu>("Packing"_ustr)
@@ -82,7 +84,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .available(!by_width);
   b.add_input<decl::Float>("Turns"_ustr)
       .default_value(0.0f)
-      .description("Total signed turns unless the guide provides twist_turns_per_mm")
+      .description("Signed turns per guide unless the guide provides twist_turns_per_mm")
       .available(!covered);
   b.add_input<decl::Float>("Phase"_ustr).subtype(PROP_ANGLE).default_value(0.0f);
   b.add_input<decl::Int>("Seed"_ustr).default_value(73).available(!covered);
@@ -106,7 +108,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Axial elongation in percent. Leave at zero on a deformed guide with s0_um");
   b.add_input<decl::Int>("Yarn ID"_ustr)
       .default_value(0)
-      .description("Stable bundle identifier unless provided by the guide");
+      .description("First bundle ID, incremented per spline unless guides supply yarn_id");
   b.add_input<decl::Float>("Target Width (µm)"_ustr)
       .default_value(66.0f)
       .min(0.001f)
@@ -155,15 +157,22 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Float>("Min Gap (µm)"_ustr)
       .description(
           "Closest distance between 3D polyline axes minus both radii, zero for one filament");
-  b.add_output<decl::Float>("Current Length (µm)"_ustr).description("Current axis arc length");
-  b.add_output<decl::Float>("Total Turns"_ustr).description("Signed integral of reference twist");
+  b.add_output<decl::Float>("Current Length (µm)"_ustr)
+      .description("Sum of current axis lengths over all guides");
+  b.add_output<decl::Float>("Total Turns"_ustr).description("Sum of signed turns over all guides");
   b.add_output<decl::Float>("Pitch (µm)"_ustr)
-      .description("Length per net revolution, zero for no net turns. Local pitch may differ");
+      .description("Total length per absolute turn count, zero if there are no turns");
   b.add_output<decl::Float>("Width (µm)"_ustr).description("Maximum local envelope width");
+  b.add_output<decl::Float>("Cross Gap (µm)"_ustr)
+      .description("Smallest filament gap across different guides, zero for one guide");
+  b.add_output<decl::Float>("Min Bend Radius (µm)"_ustr)
+      .description("Smallest sampled filament bend radius, zero for straight paths");
+  b.add_output<decl::Int>("Problem Loop"_ustr).description("First unsafe knit loop, or -1");
+  b.add_output<decl::Int>("Other Loop"_ustr).description("Second unsafe knit loop, or -1");
   b.add_output<decl::Float>("Thickness (µm)"_ustr).description("Maximum local envelope thickness");
   b.add_output<decl::Float>("Core Length (µm)"_ustr).available(covered);
   b.add_output<decl::Float>("Wrap Length (µm)"_ustr)
-      .description("First wrap arc length. See filament_length_um for every strand")
+      .description("Sum of first wrap lengths. See filament_length_um for individual strands")
       .available(covered);
 }
 
@@ -176,6 +185,8 @@ struct YarnProfile {
   double length_um;
   double total_turns = 0.0;
   double max_rate = 0.0;
+  /* Point indices for discrete attributes on an incoming poly guide. */
+  Array<int> source_indices;
   Array<float> rotations;
   Array<float> rates;
   Array<float> stretch;
@@ -201,26 +212,38 @@ struct YarnProfile {
     }
   }
 
-  void write_attributes(bke::CurvesGeometry &paths, const float phase) const
+  void write_attributes(bke::CurvesGeometry &paths,
+                        const IndexRange strands,
+                        const float phase,
+                        const Curves *guide) const
   {
     const int samples = rotations.size();
     const auto write = [&](const StringRef name, auto value) {
       auto attr = paths.attributes_for_write().lookup_or_add_for_write_span<decltype(value(0, 0))>(
           name, bke::AttrDomain::Point);
-      for (const int strand : paths.curves_range()) {
+      for (const int strand : strands) {
         for (const int i : rotations.index_range()) {
-          attr.span[strand * samples + i] = value(strand, i);
+          attr.span[strand * samples + i] = value(strand - strands.start(), i);
         }
       }
       attr.finish();
     };
     write("yarn_id", [&](int, int) { return id; });
     write("filament_id", [](int strand, int) { return strand; });
+    if (!source_indices.is_empty()) {
+      const bke::AttributeAccessor attrs = guide->geometry.wrap().attributes();
+      for (const StringRef name : {"course_id", "column_id", "loop_id"}) {
+        if (const auto values = attrs.lookup<int>(name, bke::AttrDomain::Point)) {
+          write(name, [&](int, int i) { return values.varray[source_indices[i]]; });
+        }
+      }
+    }
     write("s0_um", [&](int, int i) { return float(start_um + rest_um * i / (samples - 1)); });
     write("yarn_stretch", [&](int, int i) { return stretch[i]; });
     write("twist_turns_per_mm", [&](int, int i) { return rates[i]; });
     write("current_twist_turns_per_mm", [&](int, int i) { return rates[i] / stretch[i]; });
     write("twist_angle_rad", [&](int, int i) { return phase + rotations[i]; });
+    write("knit_compression", [&](int, int i) { return sections[i].compression; });
     write("gap_um", [&](int, int i) { return sections[i].gap; });
     write("flattening_ratio", [&](int, int i) { return sections[i].ratio; });
     write("flattening_angle_rad", [&](int, int i) { return sections[i].angle; });
@@ -239,6 +262,7 @@ struct YarnProfile {
 };
 
 static bool sample_guide(const Curves &guide,
+                         const int index,
                          const double um_per_bu,
                          const double scale,
                          const float turns,
@@ -247,25 +271,32 @@ static bool sample_guide(const Curves &guide,
                          std::string &error)
 {
   const bke::CurvesGeometry &curves = guide.geometry.wrap();
-  if (curves.curves_num() != 1 || curves.cyclic()[0] || curves.evaluated_points_num() < 2) {
-    error = "Connect one open, non-degenerate guide spline";
+  const IndexRange controls = curves.points_by_curve()[index];
+  const Span<float3> points = curves.evaluated_positions().slice(
+      curves.evaluated_points_by_curve()[index]);
+  if (curves.cyclic()[index] || points.size() < 2) {
+    error = "Each guide must be an open, non-degenerate spline";
     return false;
   }
-  const Span<float3> points = curves.evaluated_positions();
   const bke::AttributeAccessor attrs = curves.attributes();
   if (const auto meta = attrs.lookup_meta_data("yarn_id")) {
     if (meta->data_type != bke::AttrType::Int32) {
       error = "yarn_id must be an integer";
       return false;
     }
-    const VArraySpan<int> ids = *attrs.lookup<int>("yarn_id", bke::AttrDomain::Point);
-    profile.id = ids[0];
-    for (const int id : ids) {
-      if (id != profile.id) {
+    const auto ids = attrs.lookup<int>("yarn_id", bke::AttrDomain::Point);
+    profile.id = ids.varray[controls.start()];
+    for (const int point : controls) {
+      if (ids.varray[point] != profile.id) {
         error = "A single guide cannot change yarn_id";
         return false;
       }
     }
+  }
+  if (curves.curve_types()[index] == CURVE_TYPE_POLY &&
+      (attrs.contains("loop_id") || attrs.contains("column_id") || attrs.contains("course_id")))
+  {
+    profile.source_indices.reinitialize(axis.size());
   }
   const bool has_rest = attrs.contains("s0_um");
   const bool local_twist = attrs.contains("twist_turns_per_mm");
@@ -281,7 +312,8 @@ static bool sample_guide(const Curves &guide,
     }
     const VArraySpan<float> values = *attrs.lookup<float>(name);
     curves.ensure_can_interpolate_to_evaluated();
-    curves.interpolate_to_evaluated(0, GSpan(Span<float>(values)), GMutableSpan(dst));
+    curves.interpolate_to_evaluated(
+        index, GSpan(Span<float>(values).slice(controls)), GMutableSpan(dst));
     for (const float v : dst) {
       if (!std::isfinite(v)) {
         return false;
@@ -310,6 +342,10 @@ static bool sample_guide(const Curves &guide,
     return false;
   }
   Array<float> spreads(profile.single_cover && attrs.contains("scy_spread") ? points.size() : 0);
+  const bool knit = attrs.contains("knit_extension") && !profile.wrap_pitch &&
+                    !profile.target_width;
+  Array<float> extension(knit ? points.size() : 0);
+  Array<float> crown(knit && attrs.contains("knit_crown") ? points.size() : 0);
   Array<float> gaps(attrs.contains("gap_um") ? points.size() : 0);
   Array<float> ratios(attrs.contains("flattening_ratio") ? points.size() : 0);
   Array<float> angles(attrs.contains("flattening_angle_rad") ? points.size() : 0);
@@ -326,7 +362,8 @@ static bool sample_guide(const Curves &guide,
     }
     return true;
   };
-  if (!valid("gap_um", gaps, true) || !valid("flattening_ratio", ratios, true) ||
+  if (!valid("knit_extension", extension, false) || !valid("knit_crown", crown, false) ||
+      !valid("gap_um", gaps, true) || !valid("flattening_ratio", ratios, true) ||
       !valid("flattening_angle_rad", angles, false) || !valid("scy_spread", spreads, true))
   {
     return false;
@@ -377,12 +414,22 @@ static bool sample_guide(const Curves &guide,
     const int prev = next - 1;
     const double delta = s0 - rest[prev];
     const double f = delta / (rest[next] - rest[prev]);
+    if (!profile.source_indices.is_empty()) {
+      /* A boundary belongs to its outgoing stitch. Snap float round-off at the seam. */
+      const double tolerance = 2 * std::numeric_limits<float>::epsilon() * profile.rest_um;
+      profile.source_indices[i] = controls.start() + (rest[next] - s0 <= tolerance ? next : prev);
+    }
     auto &section = profile.sections[i];
     const auto at = [&](Span<float> values, float fallback) {
       return values.is_empty() ? fallback :
                                  math::interpolate(values[prev], values[next], float(f));
     };
-    section.gap = at(gaps, section.gap);
+    /* The reference Compact preset closes 1/6 of its clearance at 30 percent
+     * extension. An authored gap profile takes priority. Covered yarns retain
+     * their helical cross section and use their own core/cover dimensions. */
+    const float response = std::clamp(at(extension, 0.0f) / 0.30f, 0.0f, 1.0f);
+    section.gap = at(gaps, section.gap * (1.0f - response / 6.0f));
+    section.compression = 0.03f * response * std::clamp(at(crown, 0.0f), 0.0f, 1.0f);
     section.spread = at(spreads, section.spread);
     section.ratio = at(ratios, section.ratio);
     section.angle = at(angles, section.angle);
@@ -440,9 +487,11 @@ static Mesh *sweep(const bke::CurvesGeometry &paths, const int sides, const Span
     return bke::curve_to_mesh_sweep(paths, profile, {}, true);
   }
   Array<float> scales(paths.points_num(), 1.0f);
-  scales.as_mutable_span()
-      .slice(paths.points_by_curve()[0])
-      .fill(diameters.first() / diameters.last());
+  for (const int strand : paths.curves_range()) {
+    scales.as_mutable_span()
+        .slice(paths.points_by_curve()[strand])
+        .fill(diameters[strand] / diameters.last());
+  }
   return bke::curve_to_mesh_sweep(paths, profile, VArray<float>::from_span(scales), true);
 }
 
@@ -465,11 +514,11 @@ static bool material_diameter(Material *material, float &diameter)
 
 /* Arc lengths are measured on each generated polyline, including on curved guides.
  * Reference wrap length affects strain only, never the prescribed turn count. */
-static void measure_covered(bke::CurvesGeometry &paths,
-                            const YarnProfile &profile,
-                            const yarn_paths::Bundle &bundle,
-                            const float wrap_rest,
-                            GeoNodeExecParams &params)
+static double measure_covered(bke::CurvesGeometry &paths,
+                              const IndexRange strands,
+                              const YarnProfile &profile,
+                              const yarn_paths::Bundle &bundle,
+                              const float wrap_rest)
 {
   const Span<float3> points = paths.positions();
   const OffsetIndices ranges = paths.points_by_curve();
@@ -485,7 +534,8 @@ static void measure_covered(bke::CurvesGeometry &paths,
                                wrap_rest :
                                std::hypot(profile.rest_um,
                                           2 * std::numbers::pi * radius * profile.total_turns);
-  for (const int strand : paths.curves_range()) {
+  for (const int strand : strands) {
+    const int local = strand - strands.start();
     const Span<float3> strand_points = points.slice(ranges[strand]);
     double length = 0;
     for (int i = 1; i < strand_points.size(); i++) {
@@ -493,18 +543,18 @@ static void measure_covered(bke::CurvesGeometry &paths,
     }
     lengths.span[strand] = float(length * bundle.um_per_bu);
     const double wrap_reference = (profile.single_cover && wrap_rest == 0) ?
-                                      profile.single_cover->reference_um[strand] :
+                                      profile.single_cover->reference_um[local] :
                                       reference;
-    rest.span[strand] = strand == 0 ? float(profile.rest_um) : float(wrap_reference);
+    rest.span[strand] = local == 0 ? float(profile.rest_um) : float(wrap_reference);
     strains.span[strand] = lengths.span[strand] / rest.span[strand];
-    is_core.span[strand] = strand == 0;
+    is_core.span[strand] = local == 0;
   }
-  params.set_output("Core Length (µm)"_ustr, lengths.span[0]);
-  params.set_output("Wrap Length (µm)"_ustr, lengths.span[1]);
+  const double first_wrap = lengths.span[strands.start() + 1];
   lengths.finish();
   rest.finish();
   strains.finish();
   is_core.finish();
+  return first_wrap;
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -577,117 +627,171 @@ static void node_geo_exec(GeoNodeExecParams params)
   const Scene *scene = DEG_get_input_scene(params.depsgraph());
   const float um_per_bu = 1e6f * (scene->unit.system ? scene->unit.scale_length : 1.0f);
   const yarn_paths::Bundle bundle{diameter_um, core_d, target, um_per_bu};
-  Array<float, 37> diameters(count, diameter_um / um_per_bu);
-  if (covered) {
-    diameters[0] = core_d / um_per_bu;
-  }
   const int samples = segments + 1;
-  if (!(scale > 0.0) || !std::isfinite(scale)) {
-    fail(TIP_("Stretch must leave a positive axis length"));
+  const Curves *guide = input.get_curves();
+  const int guides = guide ? guide->geometry.wrap().curves_num() : 1;
+  if (guides < 1 || !(scale > 0.0) || !std::isfinite(scale)) {
+    fail(TIP_("Supply an open guide and a positive axial scale"));
     return;
   }
-  std::string error;
-  YarnProfile profile(samples, yarn_id);
-  profile.wrap_pitch = pitch;
-  profile.target_width = by_width;
-  if (scy) {
-    profile.single_cover.emplace().pitch_um = pitch;
-  }
-  yarn_paths::Section section{gap_um, ratio, angle};
-  section.spread = spread;
-  profile.sections.fill(section);
-  Array<float3> axis(samples);
-  if (const Curves *guide = input.get_curves()) {
-    if (!sample_guide(*guide, um_per_bu, scale, turns, axis, profile, error)) {
-      fail(error);
-      return;
-    }
-  }
-  else {
-    if (params.node().input_by_identifier("Curve"_ustr)->is_directly_linked()) {
-      fail(TIP_("The connected guide must supply a realized curve"));
-      return;
-    }
-    if (!(length_um > 0) || !std::isfinite(length_um) || !std::isfinite(bend) ||
-        std::abs(bend) > float(M_PI) ||
-        std::abs(bend) * std::max(diameter_um, core_d) >= 2 * length_um * scale)
-    {
-      fail(TIP_("Invalid yarn length or bend radius"));
-      return;
-    }
-    profile.rest_um = length_um;
-    profile.length_um = length_um * scale;
-    profile.stretch.fill(float(scale));
-    profile.constant_twist(turns);
-    sample_arc(float(profile.length_um) / um_per_bu, bend, axis);
-  }
-  if (covered) {
-    profile.constant_twist(float((reverse ? -1 : 1) * profile.rest_um / pitch));
-    if (scy) {
-      profile.single_cover->ds0_um = profile.rest_um / segments;
-    }
-    else if (wrap_rest == 0 && std::any_of(profile.sections.begin(),
-                                           profile.sections.end(),
-                                           [&](const yarn_paths::Section &section) {
-                                             return section.gap != profile.sections.first().gap;
-                                           }))
-    {
-      fail(TIP_("Set Wrap Rest Length for a varying wrap radius"));
-      return;
-    }
-  }
-  if (!std::isfinite(profile.total_turns) || !std::isfinite(float(profile.length_um)) ||
-      !std::isfinite(float(profile.max_rate)))
+  const int64_t total_points = int64_t(guides) * count * samples;
+  if (int64_t(guides) * count > 2048 || total_points > 1048576 ||
+      (guides > 1 && params.output_is_required("Mesh"_ustr) && total_points * sides > 8388608))
   {
-    fail(TIP_("Invalid axial length or twist"));
+    fail(TIP_("Reduce guide count, segments or sides for this yarn mesh"));
     return;
   }
-  /* Use the largest local rate. Opposite lobes can cancel in the total. */
-  if (count > 1 && profile.max_rate * profile.rest_um * 24.0 > 1000.0 * segments + 1e-6) {
-    fail(TIP_("Increase Segments to sample the strongest local twist at 24 segments per turn"));
+  if (yarn_id > std::numeric_limits<int>::max() - (guides - 1)) {
+    fail(TIP_("The initial yarn ID is too large for this number of guides"));
     return;
   }
 
-  bke::CurvesGeometry paths(count * samples, count);
+  /* The same spline order is used for path construction, collision tests, mesh
+   * generation and core material assignment. Filament IDs restart per guide. */
+  const int strands_num = count * guides;
+  Array<float, 37> diameters(strands_num, diameter_um / um_per_bu);
+  bke::CurvesGeometry paths(total_points, strands_num);
   paths.fill_curve_types(CURVE_TYPE_POLY);
   MutableSpan<int> offsets = paths.offsets_for_write();
   for (const int i : offsets.index_range()) {
     offsets[i] = i * samples;
   }
+  Set<int> ids;
+  double length = 0.0, winding = 0.0, revolutions = 0.0, wrap_length = 0.0;
+  float width = 0, thickness = 0;
+  std::string error;
+  for (const int row : IndexRange(guides)) {
+    const IndexRange strands(row * count, count);
+    if (covered) {
+      diameters[strands.start()] = core_d / um_per_bu;
+    }
+    YarnProfile profile(samples, yarn_id + row);
+    profile.wrap_pitch = pitch;
+    profile.target_width = by_width;
+    if (scy) {
+      profile.single_cover.emplace().pitch_um = pitch;
+    }
+    yarn_paths::Section section{gap_um, ratio, angle};
+    section.spread = spread;
+    profile.sections.fill(section);
+    Array<float3> axis(samples);
+    if (guide) {
+      if (!sample_guide(*guide, row, um_per_bu, scale, turns, axis, profile, error)) {
+        fail("Guide " + std::to_string(row) + ": " + error);
+        return;
+      }
+    }
+    else {
+      if (params.node().input_by_identifier("Curve"_ustr)->is_directly_linked()) {
+        fail(TIP_("The connected guide must supply a realized curve"));
+        return;
+      }
+      if (!(length_um > 0) || !std::isfinite(length_um) || !std::isfinite(bend) ||
+          std::abs(bend) > float(M_PI) ||
+          std::abs(bend) * std::max(diameter_um, core_d) >= 2 * length_um * scale)
+      {
+        fail(TIP_("Invalid yarn length or bend radius"));
+        return;
+      }
+      profile.rest_um = length_um;
+      profile.length_um = length_um * scale;
+      profile.stretch.fill(float(scale));
+      profile.constant_twist(turns);
+      sample_arc(float(profile.length_um) / um_per_bu, bend, axis);
+    }
+    if (covered) {
+      profile.constant_twist(float((reverse ? -1 : 1) * profile.rest_um / pitch));
+      if (scy) {
+        profile.single_cover->ds0_um = profile.rest_um / segments;
+      }
+      else if (wrap_rest == 0 && std::any_of(profile.sections.begin(),
+                                             profile.sections.end(),
+                                             [&](const yarn_paths::Section &section) {
+                                               return section.gap != profile.sections.first().gap;
+                                             }))
+      {
+        fail(TIP_("Set Wrap Rest Length for a varying wrap radius"));
+        return;
+      }
+    }
+    if (!std::isfinite(profile.total_turns) || !std::isfinite(float(profile.length_um)) ||
+        !std::isfinite(float(profile.max_rate)))
+    {
+      fail(TIP_("Invalid axial length or twist"));
+      return;
+    }
+    /* Use the largest local rate. Opposite lobes can cancel in the total. */
+    if (count > 1 && profile.max_rate * profile.rest_um * 24.0 > 1000.0 * segments + 1e-6) {
+      fail(TIP_("Increase Segments to sample the strongest local twist at 24 segments per turn"));
+      return;
+    }
+    if (!ids.add(profile.id)) {
+      fail(TIP_("Each guide needs a distinct yarn_id"));
+      return;
+    }
+    MutableSpan<float3> positions = paths.positions_for_write().slice(row * count * samples,
+                                                                      count * samples);
+    if (!build_yarn_paths(axis,
+                          count,
+                          bundle,
+                          profile.sections,
+                          scy ? &*profile.single_cover : nullptr,
+                          profile.rotations,
+                          phase,
+                          int(packing),
+                          seed,
+                          positions,
+                          error))
+    {
+      fail("Guide " + std::to_string(row) + ": " + error);
+      return;
+    }
+    profile.write_attributes(paths, strands, phase, guide);
+    if (covered) {
+      wrap_length += measure_covered(paths, strands, profile, bundle, wrap_rest);
+    }
+    for (const auto &section : profile.sections) {
+      width = std::max(width, section.width);
+      thickness = std::max(thickness, section.thickness);
+    }
+    length += profile.length_um;
+    winding += profile.total_turns;
+    revolutions += std::abs(profile.total_turns);
+  }
   float min_gap = 0;
-  if (!build_yarn_paths(axis,
-                        count,
-                        bundle,
-                        profile.sections,
-                        scy ? &*profile.single_cover : nullptr,
-                        profile.rotations,
-                        phase,
-                        int(packing),
-                        seed,
-                        paths.positions_for_write(),
-                        error) ||
-      !check_yarn_clearance(paths.positions(), count, samples, diameters, min_gap, error))
-  {
+  ClearanceReport report;
+  const bool valid = check_yarn_clearance(
+      paths.positions(), strands_num, samples, diameters, min_gap, error, report, count);
+  const auto loops = paths.attributes().lookup<int>("loop_id", bke::AttrDomain::Point);
+  const int first = loops && report.first >= 0 ? loops.varray[report.first] : -1;
+  const int second = loops && report.second >= 0 ? loops.varray[report.second] : -1;
+  params.set_output("Problem Loop"_ustr, first);
+  params.set_output("Other Loop"_ustr, second);
+  params.set_output("Min Bend Radius (µm)"_ustr,
+                    std::isfinite(report.bend_radius) ? float(report.bend_radius * um_per_bu) :
+                                                        0.0f);
+  params.set_output("Cross Gap (µm)"_ustr,
+                    std::isfinite(report.cross_gap) ? float(report.cross_gap * um_per_bu) : 0.0f);
+  if (!valid) {
+    if (first >= 0) {
+      std::string message = "Knit loop " + std::to_string(first);
+      if (second >= 0) {
+        message += " and loop " + std::to_string(second);
+      }
+      error = message + ": " + error;
+    }
     fail(error);
     return;
   }
-
-  profile.write_attributes(paths, phase);
   if (covered) {
-    measure_covered(paths, profile, bundle, wrap_rest, params);
-  }
-  float width = 0, thickness = 0;
-  for (const auto &section : profile.sections) {
-    width = std::max(width, section.width);
-    thickness = std::max(thickness, section.thickness);
+    params.set_output("Core Length (µm)"_ustr, float(length));
+    params.set_output("Wrap Length (µm)"_ustr, float(wrap_length));
   }
   params.set_output("Width (µm)"_ustr, width);
   params.set_output("Thickness (µm)"_ustr, thickness);
-  params.set_output("Current Length (µm)"_ustr, float(profile.length_um));
-  params.set_output("Total Turns"_ustr, float(profile.total_turns));
-  const double revolutions = std::abs(profile.total_turns);
-  params.set_output("Pitch (µm)"_ustr,
-                    revolutions > 1e-12 ? float(profile.length_um / revolutions) : 0.0f);
+  params.set_output("Current Length (µm)"_ustr, float(length));
+  params.set_output("Total Turns"_ustr, float(winding));
+  params.set_output("Pitch (µm)"_ustr, revolutions > 1e-12 ? float(length / revolutions) : 0.0f);
   params.set_output("Min Gap (µm)"_ustr, min_gap * um_per_bu);
   if (params.output_is_required("Mesh"_ustr)) {
     Mesh *mesh = sweep(paths, sides, diameters);
@@ -699,7 +803,8 @@ static void node_geo_exec(GeoNodeExecParams params)
       auto indices = mesh->attributes_for_write().lookup_or_add_for_write_only_span<int>(
           "material_index", bke::AttrDomain::Face);
       for (const int i : faces.index_range()) {
-        indices.span[i] = vertices[faces[i].start()] < samples * sides ? 1 : 0;
+        const int strand = vertices[faces[i].start()] / (samples * sides);
+        indices.span[i] = strand % count == 0 ? 1 : 0;
       }
       indices.finish();
     }
@@ -717,7 +822,9 @@ static void node_geo_exec(GeoNodeExecParams params)
       auto indices = paths.attributes_for_write().lookup_or_add_for_write_only_span<int>(
           "material_index", bke::AttrDomain::Curve);
       indices.span.fill(0);
-      indices.span[0] = 1;
+      for (const int row : IndexRange(guides)) {
+        indices.span[row * count] = 1;
+      }
       indices.finish();
     }
     Curves *curves = bke::curves_new_nomain(std::move(paths));
