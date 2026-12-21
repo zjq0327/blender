@@ -10381,6 +10381,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeBsdfRayPortal");
   define("ShaderNode", "ShaderNodeBsdfRefraction", def_refraction);
   define("ShaderNode", "ShaderNodeBsdfSheen", def_sheen);
+  define("ShaderNode", "ShaderNodeBsdfThread");
   define("ShaderNode", "ShaderNodeBsdfToon", def_toon);
   define("ShaderNode", "ShaderNodeBsdfTranslucent");
   define("ShaderNode", "ShaderNodeBsdfTransparent");

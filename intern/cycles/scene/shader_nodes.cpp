@@ -3760,6 +3760,60 @@ void PrincipledVolumeNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_principled_volume");
 }
 
+/* Thread BCSDF. One curve represents a complete yarn, including its core. */
+
+NODE_DEFINE(ThreadBsdfNode)
+{
+  NodeType *type = NodeType::add("thread_bsdf", create, NodeType::SHADER);
+  SOCKET_IN_COLOR(dye_color, "Dye Color", make_float3(0.14f, 0.135f, 0.155f));
+  SOCKET_IN_FLOAT(dye_strength, "Dye Strength", 1.0f);
+  SOCKET_IN_FLOAT(diameter, "Diameter", 16.31f);
+  SOCKET_IN_FLOAT(ior, "IOR", 1.5f);
+  SOCKET_IN_VECTOR(longitudinal, "Longitudinal Roughness", make_float3(0.22f, 0.30f, 0.42f));
+  SOCKET_IN_VECTOR(azimuthal, "Azimuthal Roughness", make_float3(0.25f, 0.38f, 0.55f));
+  SOCKET_IN_VECTOR(r0, "R0", make_float3(-0.10f, -0.16f, 0.34f));
+  SOCKET_IN_FLOAT(r1, "R1", 0.54f);
+  SOCKET_IN_VECTOR(r2, "R2", make_float3(7.0f, 1.6f, 0.02f));
+  SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_OUT_CLOSURE(BSDF, "BSDF");
+  return type;
+}
+
+ThreadBsdfNode::ThreadBsdfNode() : BsdfBaseNode(get_node_type())
+{
+  closure = CLOSURE_BSDF_THREAD_ID;
+}
+
+void ThreadBsdfNode::compile(SVMCompiler &compiler)
+{
+  compiler.add_node(this,
+                    NODE_CLOSURE_SET_WEIGHT,
+                    SVMNodeClosureSetWeight{
+                        .rgb = one_float3(),
+                    });
+  compiler.add_bsdf_node(
+      SVMNodeClosureBsdf{
+          .closure_type = closure,
+          .mix_weight_offset = compiler.closure_mix_weight_offset(),
+      },
+      SVMNodeThreadBsdfData{
+          .dye_color = compiler.input_float3("Dye Color"),
+          .dye_strength = compiler.input_float("Dye Strength"),
+          .diameter = compiler.input_float("Diameter"),
+          .ior = compiler.input_float("IOR"),
+          .longitudinal = compiler.input_float3("Longitudinal Roughness"),
+          .azimuthal = compiler.input_float3("Azimuthal Roughness"),
+          .r0 = compiler.input_float3("R0"),
+          .r1 = compiler.input_float("R1"),
+          .r2 = compiler.input_float3("R2"),
+      });
+}
+
+void ThreadBsdfNode::compile(OSLCompiler &compiler)
+{
+  compiler.add(this, "node_thread_bsdf");
+}
+
 /* Principled Hair BSDF Closure */
 
 NODE_DEFINE(PrincipledHairBsdfNode)

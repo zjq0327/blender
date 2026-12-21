@@ -164,7 +164,8 @@ ccl_device_inline void surface_shader_prepare_closures(KernelGlobals kg,
         const bool filter_transmission = (filter_closures & FILTER_CLOSURE_TRANSMISSION);
         const bool filter_glass = filter_glossy && filter_transmission;
         if ((CLOSURE_IS_BSDF_DIFFUSE(sc->type) && filter_diffuse) ||
-            (CLOSURE_IS_BSDF_GLOSSY(sc->type) && filter_glossy) ||
+            (CLOSURE_IS_BSDF_GLOSSY(sc->type) && filter_glossy &&
+             (sc->type != CLOSURE_BSDF_THREAD_ID || filter_transmission)) ||
             (CLOSURE_IS_BSDF_TRANSMISSION(sc->type) && filter_transmission) ||
             (CLOSURE_IS_GLASS(sc->type) && filter_glass))
         {
@@ -237,11 +238,17 @@ ccl_device_inline void surface_shader_validate_bsdf_sample(const KernelGlobals k
 }
 #endif
 
-ccl_device_forceinline bool _surface_shader_exclude(ClosureType type,
+ccl_device_forceinline bool _surface_shader_exclude(const ccl_private ShaderClosure *sc,
+                                                    const float3 wo,
                                                     const uint light_shader_flags)
 {
   if (!(light_shader_flags & SHADER_EXCLUDE_ANY)) {
     return false;
+  }
+  const ClosureType type = sc->type;
+  if (type == CLOSURE_BSDF_THREAD_ID) {
+    return light_shader_flags &
+           (bsdf_is_transmission(sc, wo) ? SHADER_EXCLUDE_TRANSMIT : SHADER_EXCLUDE_GLOSSY);
   }
   if (light_shader_flags & SHADER_EXCLUDE_DIFFUSE) {
     if (CLOSURE_IS_BSDF_DIFFUSE(type)) {
@@ -294,7 +301,7 @@ ccl_device_inline float _surface_shader_bsdf_eval_mis(KernelGlobals kg,
         const Spectrum eval = bsdf_eval(kg, sd, sc, wo, &bsdf_pdf);
 
         if (bsdf_pdf != 0.0f) {
-          if (!_surface_shader_exclude(sc->type, light_shader_flags)) {
+          if (!_surface_shader_exclude(sc, wo, light_shader_flags)) {
             bsdf_eval_accum(result_eval, sc, wo, eval * sc->weight);
           }
 
@@ -338,7 +345,7 @@ ccl_device_inline float surface_shader_bsdf_eval_pdfs(const KernelGlobals kg,
         const Spectrum eval = bsdf_eval(kg, sd, sc, wo, &bsdf_pdf);
         kernel_assert(bsdf_pdf >= 0.0f);
         if (bsdf_pdf != 0.0f) {
-          if (!_surface_shader_exclude(sc->type, light_shader_flags)) {
+          if (!_surface_shader_exclude(sc, wo, light_shader_flags)) {
             bsdf_eval_accum(result_eval, sc, wo, eval * sc->weight);
           }
 
@@ -1101,7 +1108,9 @@ ccl_device Spectrum surface_shader_transmission(KernelGlobals kg, const ccl_priv
   for (int i = 0; i < sd->num_closure; i++) {
     const ccl_private ShaderClosure *sc = &sd->closure[i];
 
-    if (CLOSURE_IS_BSDF_TRANSMISSION(sc->type) || CLOSURE_IS_GLASS(sc->type)) {
+    if (CLOSURE_IS_BSDF_TRANSMISSION(sc->type) || CLOSURE_IS_GLASS(sc->type) ||
+        sc->type == CLOSURE_BSDF_THREAD_ID)
+    {
       eval += bsdf_albedo(kg, sd, sc, false, true);
     }
   }

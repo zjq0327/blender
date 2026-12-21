@@ -601,6 +601,9 @@ static ShaderNode *add_node(Scene *scene,
   else if (b_node.is_type("ShaderNodeBsdfYarn"_ustr)) {
     node = graph->create_node<YarnBsdfNode>();
   }
+  else if (b_node.is_type("ShaderNodeBsdfThread"_ustr)) {
+    node = graph->create_node<ThreadBsdfNode>();
+  }
   else if (b_node.is_type("ShaderNodeSubsurfaceScattering"_ustr)) {
     SubsurfaceScatteringNode *subsurface = graph->create_node<SubsurfaceScatteringNode>();
 
@@ -1225,6 +1228,10 @@ static ShaderInput *node_find_input_by_name(const blender::bNode &b_node,
 {
   using blender::operator""_ustr;
   string name = b_socket.identifier;
+  /* Keep the display unit out of the OSL parameter name. */
+  if (b_node.is_type("ShaderNodeBsdfThread"_ustr) && name == "Diameter (µm)") {
+    name = "Diameter";
+  }
   ShaderInput *input = node->input(name.c_str());
 
   if (!input && node_use_modified_socket_name(node)) {

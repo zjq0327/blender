@@ -139,6 +139,7 @@
 /* Stocking-Volume shader nodes. Keep these IDs stable for blend-file compatibility. */
 #define SH_NODE_BSDF_YARN 720
 #define SH_NODE_BSDF_FILAMENT 721
+#define SH_NODE_BSDF_THREAD 722
 
 /** \} */
 

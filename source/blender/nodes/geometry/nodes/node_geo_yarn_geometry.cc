@@ -192,6 +192,9 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Float>("Wrap Length (µm)"_ustr)
       .description("Sum of first wrap lengths. See filament_length_um for individual strands")
       .available(covered);
+  b.add_output<decl::Geometry>("Thread Axes"_ustr)
+      .description("One curve per yarn, with local core radius before the cover is added")
+      .available(scy);
 }
 
 /* Sample in relaxed material coordinates. Changes in Segments never redefine the
@@ -713,8 +716,23 @@ static void node_geo_exec(GeoNodeExecParams params)
     fail(TIP_("Use a periodic packing without random migration on closed guides"));
     return;
   }
-  const int64_t total_points = int64_t(guides) * count * samples;
-  if (int64_t(guides) * count > 2048 || total_points > 1048576 ||
+  const bool need_axes = scy && params.output_is_required("Thread Axes"_ustr);
+  /* In the whole-thread branch the radius needs the same reference-length fit as the
+   * full sweep. No helical paths or collision tests are needed unless the user also
+   * requests explicit strands or one of their measurements. */
+  bool axes_only = need_axes && !need_mesh;
+  if (axes_only) {
+    for (const bNodeSocket *socket : params.node().output_sockets()) {
+      if (socket->is_available() && socket->identifier_ustr() != "Thread Axes"_ustr &&
+          params.output_is_required(socket->identifier_ustr()))
+      {
+        axes_only = false;
+        break;
+      }
+    }
+  }
+  const int64_t total_points = int64_t(guides) * (axes_only ? 1 : count) * samples;
+  if (int64_t(guides) * (axes_only ? 1 : count) > 2048 || total_points > 1048576 ||
       (need_mesh && total_points * sides > 8388608))
   {
     fail(TIP_("Reduce guide count, segments or sides for this yarn mesh"));
@@ -727,10 +745,24 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   /* The same spline order is used for path construction, collision tests, mesh
    * generation and core material assignment. Filament IDs restart per guide. */
-  const int strands_num = count * guides;
+  std::optional<bke::CurvesGeometry> axes;
+  const int axis_size = cyclic ? segments : samples;
+  if (need_axes) {
+    axes.emplace(guides * axis_size, guides);
+    axes->fill_curve_types(CURVE_TYPE_POLY);
+    MutableSpan<int> axis_offsets = axes->offsets_for_write();
+    for (const int i : axis_offsets.index_range()) {
+      axis_offsets[i] = i * axis_size;
+    }
+    if (cyclic) {
+      axes->cyclic_for_write().fill(true);
+    }
+  }
+  const int strands_num = axes_only ? 0 : count * guides;
   Array<float, 37> diameters(strands_num, diameter_um / um_per_bu);
-  Array<float> point_diameters(preserve_core ? total_points : 0, diameter_um / um_per_bu);
-  bke::CurvesGeometry paths(total_points, strands_num);
+  Array<float> point_diameters(preserve_core && !axes_only ? total_points : 0,
+                               diameter_um / um_per_bu);
+  bke::CurvesGeometry paths(strands_num * samples, strands_num);
   paths.fill_curve_types(CURVE_TYPE_POLY);
   MutableSpan<int> offsets = paths.offsets_for_write();
   for (const int i : offsets.index_range()) {
@@ -742,7 +774,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   std::string error;
   for (const int row : IndexRange(guides)) {
     const IndexRange strands(row * count, count);
-    if (covered) {
+    if (covered && !axes_only) {
       diameters[strands.start()] = core_d / um_per_bu;
     }
     YarnProfile profile(samples, yarn_id + row);
@@ -788,14 +820,16 @@ static void node_geo_exec(GeoNodeExecParams params)
             fail(TIP_("Invalid material length or axial stretch for the core"));
             return;
           }
-          const int core_index = strands.start();
-          float maximum = 0.0f;
-          for (const int i : IndexRange(samples)) {
-            const float d = profile.sections[i].core_diameter_um / um_per_bu;
-            point_diameters[core_index * samples + i] = d;
-            maximum = std::max(maximum, d);
+          if (!axes_only) {
+            const int core_index = strands.start();
+            float maximum = 0.0f;
+            for (const int i : IndexRange(samples)) {
+              const float d = profile.sections[i].core_diameter_um / um_per_bu;
+              point_diameters[core_index * samples + i] = d;
+              maximum = std::max(maximum, d);
+            }
+            diameters[core_index] = maximum;
           }
-          diameters[core_index] = maximum;
         }
       }
       else if (wrap_rest == 0 && std::any_of(profile.sections.begin(),
@@ -806,6 +840,40 @@ static void node_geo_exec(GeoNodeExecParams params)
       {
         fail(TIP_("Set Wrap Rest Length for a varying wrap radius"));
         return;
+      }
+    }
+    if (axes) {
+      const IndexRange dst(row * axis_size, axis_size);
+      axes->positions_for_write().slice(dst).copy_from(axis.as_span().take_front(axis_size));
+      const auto write = [&](const StringRef name, auto get) {
+        auto attr = axes->attributes_for_write().lookup_or_add_for_write_span<decltype(get(0))>(
+            name, bke::AttrDomain::Point);
+        for (const int i : IndexRange(axis_size)) {
+          attr.span[dst.start() + i] = get(i);
+        }
+        attr.finish();
+      };
+      const auto core_um = [&](int i) {
+        return preserve_core ? profile.sections[i].core_diameter_um : core_d;
+      };
+      write("radius", [&](int i) { return 0.5f * core_um(i) / um_per_bu; });
+      write("core_diameter_um", core_um);
+      write("core_stretch", [&](int i) { return profile.stretch[i]; });
+      write("gap_um", [&](int i) { return profile.sections[i].gap; });
+      write("s0_um", [&](int i) { return float(profile.start_um + profile.rest_um * i / segments); });
+      write("yarn_id", [&](int) { return profile.id; });
+      if (guide && !profile.source_indices.is_empty()) {
+        const auto attrs = guide->geometry.wrap().attributes();
+        if (const auto values = attrs.lookup<int>("weave_axis", bke::AttrDomain::Point)) {
+          write("weave_axis", [&](int i) { return values.varray[profile.source_indices[i]]; });
+        }
+      }
+      if (axes_only) {
+        if (!ids.add(profile.id)) {
+          fail(TIP_("Each guide needs a distinct yarn_id"));
+          return;
+        }
+        continue;
       }
     }
     Array<SectionFrame> frames(samples);
@@ -892,6 +960,13 @@ static void node_geo_exec(GeoNodeExecParams params)
     length += profile.length_um;
     winding += profile.total_turns;
     revolutions += std::abs(profile.total_turns);
+  }
+  if (axes) {
+    params.set_output("Thread Axes"_ustr,
+                      GeometrySet::from_curves(bke::curves_new_nomain(std::move(*axes))));
+    if (axes_only) {
+      return;
+    }
   }
   float min_gap = 0;
   curve_clearance::ClearanceReport report;

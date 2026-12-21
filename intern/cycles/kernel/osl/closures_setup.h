@@ -1197,6 +1197,29 @@ ccl_device void osl_closure_hair_transmission_setup(
   sd->flag |= bsdf_hair_transmission_setup(bsdf);
 }
 
+ccl_device void osl_closure_woven_thread_setup(KernelGlobals /*kg*/,
+                                               ccl_private ShaderData *sd,
+                                               const PathRayVisibility /*path_visibility*/,
+                                               const uint32_t /*path_flag*/,
+                                               const float3 weight,
+                                               const ccl_private WovenThreadClosure *closure,
+                                               float3 * /*layer_albedo*/)
+{
+#if defined(__HAIR__) && defined(__PRINCIPLED_HAIR__)
+  if (sd->type & PRIMITIVE_CURVE) {
+    bsdf_thread_setup(sd,
+                      rgb_to_spectrum(weight),
+                      rgb_to_spectrum(closure->sigma),
+                      closure->eta,
+                      closure->longitudinal,
+                      closure->azimuthal,
+                      closure->r0,
+                      closure->r1,
+                      closure->r2);
+  }
+#endif
+}
+
 ccl_device void osl_closure_hair_chiang_setup(KernelGlobals kg,
                                               ccl_private ShaderData *sd,
                                               const PathRayVisibility path_visibility,

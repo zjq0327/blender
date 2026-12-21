@@ -33,7 +33,9 @@ ccl_device_inline void bsdf_eval_init(ccl_private BsdfEval *eval,
   if (CLOSURE_IS_BSDF_DIFFUSE(sc->type)) {
     eval->diffuse = value;
   }
-  else if (CLOSURE_IS_BSDF_GLOSSY(sc->type)) {
+  else if (CLOSURE_IS_BSDF_GLOSSY(sc->type) &&
+           (sc->type != CLOSURE_BSDF_THREAD_ID || dot(sc->N, wo) >= 0.0f))
+  {
     eval->glossy = value;
   }
   else if (CLOSURE_IS_GLASS(sc->type)) {
@@ -61,7 +63,9 @@ ccl_device_inline void bsdf_eval_accum(ccl_private BsdfEval *eval,
   if (CLOSURE_IS_BSDF_DIFFUSE(sc->type)) {
     eval->diffuse += value;
   }
-  else if (CLOSURE_IS_BSDF_GLOSSY(sc->type)) {
+  else if (CLOSURE_IS_BSDF_GLOSSY(sc->type) &&
+           (sc->type != CLOSURE_BSDF_THREAD_ID || dot(sc->N, wo) >= 0.0f))
+  {
     eval->glossy += value;
   }
   else if (CLOSURE_IS_GLASS(sc->type)) {

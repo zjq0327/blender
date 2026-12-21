@@ -726,6 +726,7 @@ static bool closure_node_filter(const bNode *node)
     case SH_NODE_BSDF_PRINCIPLED:
     case SH_NODE_BSDF_RAY_PORTAL:
     case SH_NODE_BSDF_REFRACTION:
+    case SH_NODE_BSDF_THREAD:
     case SH_NODE_BSDF_TOON:
     case SH_NODE_BSDF_TRANSLUCENT:
     case SH_NODE_BSDF_TRANSPARENT:

@@ -21,6 +21,7 @@
 #include "kernel/closure/bsdf_hair.h"
 #include "kernel/closure/bsdf_principled_hair_chiang.h"
 #include "kernel/closure/bsdf_principled_hair_huang.h"
+#include "kernel/closure/bsdf_thread.h"
 // clang-format on
 
 CCL_NAMESPACE_BEGIN
@@ -36,6 +37,11 @@ ccl_device_inline float bsdf_get_specular_roughness_squared(const ccl_private Sh
   if (CLOSURE_IS_BSDF_MICROFACET(sc->type)) {
     ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)sc;
     return bsdf->alpha_x * bsdf->alpha_y;
+  }
+
+  if (sc->type == CLOSURE_BSDF_THREAD_ID) {
+    const float2 roughness = bsdf_thread_roughness(sc);
+    return roughness.x * roughness.y;
   }
 
   return 1.0f;
@@ -286,6 +292,10 @@ ccl_device_inline int bsdf_sample(KernelGlobals kg,
           sc, Ng, sd->wi, rand_xy, eval, wo, pdf, sampled_roughness);
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_THREAD_ID:
+      label = bsdf_thread_sample(sc, sd, rand, eval, wo, pdf, sampled_roughness);
+      *eta = 1.0f;
+      break;
 #  ifdef __PRINCIPLED_HAIR__
     case CLOSURE_BSDF_HAIR_CHIANG_ID:
       label = bsdf_hair_chiang_sample(kg, sc, sd, rand, eval, wo, pdf, sampled_roughness);
@@ -421,6 +431,10 @@ ccl_device_inline void bsdf_roughness_eta(const ccl_private ShaderClosure *sc,
                                ((ccl_private HairBsdf *)sc)->roughness2);
       *eta = 1.0f;
       break;
+    case CLOSURE_BSDF_THREAD_ID:
+      *roughness = bsdf_thread_roughness(sc);
+      *eta = 1.0f;
+      break;
 #  ifdef __PRINCIPLED_HAIR__
     case CLOSURE_BSDF_HAIR_CHIANG_ID:
       alpha = ((ccl_private ChiangHairBSDF *)sc)->m0_roughness;
@@ -518,6 +532,9 @@ ccl_device_inline int bsdf_label(const KernelGlobals kg,
       break;
     case CLOSURE_BSDF_HAIR_TRANSMISSION_ID:
       label = LABEL_TRANSMIT | LABEL_GLOSSY;
+      break;
+    case CLOSURE_BSDF_THREAD_ID:
+      label = LABEL_GLOSSY | (bsdf_is_transmission(sc, wo) ? LABEL_TRANSMIT : LABEL_REFLECT);
       break;
 #  ifdef __PRINCIPLED_HAIR__
     case CLOSURE_BSDF_HAIR_CHIANG_ID:
@@ -647,6 +664,9 @@ ccl_device_inline
     case CLOSURE_BSDF_HAIR_TRANSMISSION_ID:
       eval = bsdf_hair_transmission_eval(sc, sd->wi, wo, pdf);
       break;
+    case CLOSURE_BSDF_THREAD_ID:
+      eval = bsdf_thread_eval(sd, sc, wo, pdf);
+      break;
     case CLOSURE_BSDF_SHEEN_ID:
       eval = bsdf_sheen_eval(sc, sd->wi, wo, pdf);
       break;
@@ -692,6 +712,9 @@ ccl_device void bsdf_blur(ccl_private ShaderClosure *sc, const float roughness)
     case CLOSURE_BSDF_ASHIKHMIN_SHIRLEY_ID:
       bsdf_ashikhmin_shirley_blur(sc, roughness);
       break;
+    case CLOSURE_BSDF_THREAD_ID:
+      bsdf_thread_blur(sc, roughness);
+      break;
 #  ifdef __PRINCIPLED_HAIR__
     case CLOSURE_BSDF_HAIR_CHIANG_ID:
       bsdf_hair_chiang_blur(sc, roughness);
@@ -726,6 +749,9 @@ ccl_device_inline Spectrum bsdf_albedo(KernelGlobals kg,
   if (CLOSURE_IS_BSDF_MICROFACET(sc->type)) {
     albedo *= bsdf_microfacet_estimate_albedo(
         kg, sd->wi, (const ccl_private MicrofacetBsdf *)sc, reflection, transmission);
+  }
+  else if (sc->type == CLOSURE_BSDF_THREAD_ID) {
+    albedo *= bsdf_thread_albedo(sc, reflection, transmission);
   }
 #  ifdef __PRINCIPLED_HAIR__
   else if (sc->type == CLOSURE_BSDF_HAIR_CHIANG_ID) {

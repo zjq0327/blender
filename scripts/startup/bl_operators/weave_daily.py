@@ -158,6 +158,10 @@ class OBJECT_OT_weave_daily(Operator):
                     doc["weave_density"] = opt.density
                     self.report({'INFO'}, doc.name)
                 else:
+                    from . import weave_thread
+                    thread = weave_thread.mode(obj) == 'THREAD'
+                    # Thread edits act directly on their own shader. Leave staged 7F colors untouched.
+                    changed = changed and not thread
                     density = layout if not matches(current(mod), layout) else None
                     if density is not None or changed:
                         r.rebuild(context, [obj], data if changed else None, 'fiber', density=density)
@@ -171,7 +175,8 @@ class OBJECT_OT_weave_daily(Operator):
                             r.set_view(mod, preview)
                             context.view_layer.update()
                     opt.applied = opt.density
-                    opt.edited = False
+                    if not thread:
+                        opt.edited = False
                     self.report({'INFO'}, f"已检查完整单丝 · {layout[0]} 列 × {layout[1]} 行")
         except (ValueError, KeyError, RuntimeError, TypeError, AttributeError, IndexError) as ex:
             self.report({'ERROR'}, str(ex))
@@ -197,14 +202,7 @@ class VIEW3D_MT_weave_daily(Menu):
         button(self.layout, "保存当前预设", 'SAVE', icon='ADD')
 
 
-def draw(layout, mod):
-    if r.REFINE not in mod.node_group.interface.items_tree:
-        return
-    opt = mod.id_data.weave_daily
-    if not opt.columns:
-        button(layout, "读取当前布片的外观与密度", 'READ', icon='EYEDROPPER')
-        return
-    box = layout.box().column(align=True)
+def draw_filament(box, opt):
     row = box.row(align=True)
     for label in r.BUILTINS:
         button(row, label, 'LOAD', label)
@@ -217,6 +215,21 @@ def draw(layout, mod):
     box.prop(opt, "rough", slider=True)
     box.prop(opt, "deluster", slider=True)
     box.separator(factor=.5)
+
+
+def draw(layout, mod):
+    if r.REFINE not in mod.node_group.interface.items_tree:
+        return
+    from . import weave_thread
+    weave_thread.draw_mode(layout, mod.id_data)
+    thread = weave_thread.mode(mod.id_data) == 'THREAD'
+    opt = mod.id_data.weave_daily
+    if not opt.columns:
+        button(layout, "读取当前布片的外观与密度", 'READ', icon='EYEDROPPER')
+        return
+    box = layout.box().column(align=True)
+    if not thread:
+        draw_filament(box, opt)
     cols, rows, _, _ = grid(opt, opt.density)
     row = box.row()
     row.label(text="机织密度")
@@ -228,11 +241,11 @@ def draw(layout, mod):
         live = None
     if live is None:
         box.label(text="请检查机织输入", icon='ERROR')
-    elif opt.density != opt.applied or opt.edited:
+    elif opt.density != opt.applied or (opt.edited and not thread):
         box.label(text=f"待应用    ·    当前为{LABELS[opt.applied]}密度", icon='INFO')
     row = box.row(align=True)
     row.scale_y = 1.15
-    button(row, "应用外观与密度", 'APPLY', icon='CHECKMARK')
+    button(row, "应用密度" if thread else "应用外观与密度", 'APPLY', icon='CHECKMARK')
     button(row, "重读布片", 'READ', icon='FILE_REFRESH')
 
 

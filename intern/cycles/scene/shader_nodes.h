@@ -548,6 +548,27 @@ class YarnBsdfNode : public BsdfNode {
   }
 };
 
+class ThreadBsdfNode : public BsdfBaseNode {
+ public:
+  SHADER_NODE_CLASS(ThreadBsdfNode)
+
+  NODE_SOCKET_API(float3, dye_color)
+  NODE_SOCKET_API(float, dye_strength)
+  NODE_SOCKET_API(float, diameter)
+  NODE_SOCKET_API(float, ior)
+  NODE_SOCKET_API(float3, longitudinal)
+  NODE_SOCKET_API(float3, azimuthal)
+  NODE_SOCKET_API(float3, r0)
+  NODE_SOCKET_API(float, r1)
+  NODE_SOCKET_API(float3, r2)
+  NODE_SOCKET_API(float, surface_mix_weight)
+
+  uint get_feature() override
+  {
+    return BsdfBaseNode::get_feature() | KERNEL_FEATURE_NODE_PRINCIPLED_HAIR;
+  }
+};
+
 /* Disney principled BRDF */
 class PrincipledBsdfNode : public BsdfBaseNode {
  public:

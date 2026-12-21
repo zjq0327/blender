@@ -32,6 +32,9 @@ ccl_device_inline int svm_node_closure_bsdf_skip(int offset, const uint type)
     case CLOSURE_BSDF_PRINCIPLED_ID:
       offset += sizeof(SVMNodePrincipledBsdfData) / sizeof(uint);
       break;
+    case CLOSURE_BSDF_THREAD_ID:
+      offset += sizeof(SVMNodeThreadBsdfData) / sizeof(uint);
+      break;
     case CLOSURE_BSDF_HAIR_CHIANG_ID:
     case CLOSURE_BSDF_HAIR_HUANG_ID:
       offset += sizeof(SVMNodePrincipledHairBsdfData) / sizeof(uint);
@@ -912,6 +915,32 @@ ccl_device
           sd->flag |= bsdf_glossy_toon_setup(bsdf);
         }
       }
+      break;
+    }
+    case CLOSURE_BSDF_THREAD_ID: {
+      const ccl_global SVMNodeThreadBsdfData &data = svm_node_get<SVMNodeThreadBsdfData>(kg,
+                                                                                          &offset);
+#if defined(__HAIR__) && defined(__PRINCIPLED_HAIR__)
+      if (sd->type & PRIMITIVE_CURVE) {
+        /* As for Filament, color is the linear transmittance over 20 micrometers.
+         * Store optical depth per reference filament radius. The geometric yarn radius
+         * affects visibility but must not multiply absorption a second time. */
+        const float3 T = clamp(
+            stack_load(stack, data.dye_color), make_float3(1e-30f), one_float3());
+        const float scale = fmaxf(stack_load(stack, data.dye_strength), 0.0f) *
+                            fmaxf(stack_load(stack, data.diameter), 0.0f) / 40.0f;
+        const Spectrum sigma = rgb_to_spectrum(-log(T) * scale);
+        bsdf_thread_setup(sd,
+                          closure_weight * mix_weight,
+                          sigma,
+                          fmaxf(stack_load(stack, data.ior), 1.0001f),
+                          stack_load(stack, data.longitudinal),
+                          stack_load(stack, data.azimuthal),
+                          stack_load(stack, data.r0),
+                          stack_load(stack, data.r1),
+                          stack_load(stack, data.r2));
+      }
+#endif
       break;
     }
 #ifdef __HAIR__

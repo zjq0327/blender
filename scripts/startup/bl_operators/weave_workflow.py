@@ -127,7 +127,7 @@ class OBJECT_OT_weave_workflow(Operator):
 
     @classmethod
     def description(cls, context, properties):
-        return {"VIEW": "只切换视口几何，F12 始终展开单丝",
+        return {"VIEW": "只切换视口几何，F12 使用当前布片的渲染设置",
                 "BIND": "在参考帧生成局部真实布片，保留原始定位网格",
                 "RESET": "清除当前布片的强度和方向图，恢复全强度横向",
                 "SAVE": "将编辑区全部参数作为新的独立预设保存在本文件",

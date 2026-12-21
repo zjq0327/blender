@@ -32,6 +32,28 @@ void node_bsdf_hair(float4 color,
   result = closure_eval(hair_data);
 }
 
+/* Material preview shows dye color only. Cycles evaluates the three scattering lobes. */
+[[node]]
+void node_bsdf_thread(float4 color,
+                      float strength,
+                      float diameter,
+                      float ior,
+                      float weight,
+                      float3 longitudinal,
+                      float3 azimuthal,
+                      float3 r0,
+                      float r1,
+                      float3 r2,
+                      Closure &result)
+{
+  ClosureDiffuse thread_data;
+  thread_data.weight = weight;
+  thread_data.color = pow(clamp(color.rgb, float3(1.0e-8f), float3(1.0f)),
+                          float3(max(strength, 0.0f) * max(diameter, 0.0f) / 20.0f));
+  thread_data.N = g_data.N;
+  result = closure_eval(thread_data);
+}
+
 [[node]]
 void node_bsdf_hair_principled(float4 color,
                                float melanin,

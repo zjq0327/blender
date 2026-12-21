@@ -103,6 +103,9 @@ def update_proxy(mod, scene):
     group.nodes["Studio profile"].inputs["Radius"].default_value = .5 * dia / units(scene)
     group.nodes["Studio sample"].inputs["Count"].default_value = 16 * max(_input(mod, weave, "Columns"), _input(mod, weave, "Rows")) + 1
     group.nodes["Studio color"].inputs["Material"].default_value = bindings(mod)[1]
+    from . import weave_thread
+    if weave_thread.MODE in group.interface.items_tree:
+        weave_thread.update_envelope(mod, scene)
 
 
 def add_views(group):

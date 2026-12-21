@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "stdcycles.h"
+
+shader node_thread_bsdf(color DyeColor = color(0.14, 0.135, 0.155),
+                        float DyeStrength = 1.0,
+                        float Diameter = 16.31,
+                        float IOR = 1.5,
+                        vector LongitudinalRoughness = vector(0.22, 0.30, 0.42),
+                        vector AzimuthalRoughness = vector(0.25, 0.38, 0.55),
+                        vector R0 = vector(-0.10, -0.16, 0.34),
+                        float R1 = 0.54,
+                        vector R2 = vector(7.0, 1.6, 0.02),
+                        output closure color BSDF = 0)
+{
+  color tr = clamp(DyeColor, color(1e-30), color(1));
+  float scale = max(DyeStrength, 0.0) * max(Diameter, 0.0) / 40.0;
+  color sigma = -scale * color(log(tr[0]), log(tr[1]), log(tr[2]));
+  BSDF = woven_thread(
+      sigma, max(IOR, 1.0001), LongitudinalRoughness, AzimuthalRoughness, R0, R1, R2);
+}

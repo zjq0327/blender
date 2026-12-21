@@ -55,6 +55,13 @@ closure color
 hair_reflection(normal N, float roughnessu, float roughnessv, vector T, float offset) BUILTIN;
 closure color
 hair_transmission(normal N, float roughnessu, float roughnessv, vector T, float offset) BUILTIN;
+closure color woven_thread(color sigma,
+                           float eta,
+                           vector longitudinal,
+                           vector azimuthal,
+                           vector r0,
+                           float r1,
+                           vector r2) BUILTIN;
 closure color hair_chiang(normal N,
                           color sigma,
                           float roughnessu,

@@ -1177,6 +1177,21 @@ struct SVMNodePrincipledBsdfData {
 static_assert(alignof(SVMNodePrincipledBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodePrincipledBsdfData) % sizeof(uint) == 0);
 
+/* Woven thread. Roughness vectors are ordered by scattering mode (R, TT, TRT). */
+struct SVMNodeThreadBsdfData {
+  SVMInputFloat3 dye_color;
+  SVMInputFloat dye_strength;
+  SVMInputFloat diameter;
+  SVMInputFloat ior;
+  SVMInputFloat3 longitudinal;
+  SVMInputFloat3 azimuthal;
+  SVMInputFloat3 r0;
+  SVMInputFloat r1;
+  SVMInputFloat3 r2;
+};
+static_assert(alignof(SVMNodeThreadBsdfData) <= alignof(uint));
+static_assert(sizeof(SVMNodeThreadBsdfData) % sizeof(uint) == 0);
+
 /* Principled Hair BSDF. */
 struct SVMNodePrincipledHairBsdfData {
   NodePrincipledHairParametrization parametrization;

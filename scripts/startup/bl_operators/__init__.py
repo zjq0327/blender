@@ -26,6 +26,7 @@ _modules = [
     "weave_studio",
     "weave_workflow",
     "weave_daily",
+    "weave_thread",
     "grease_pencil",
     "image",
     "image_as_planes",
