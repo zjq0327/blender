@@ -151,9 +151,9 @@ class NODE_MT_gn_curve_primitives_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeCurveQuadraticBezier")
         self.node_operator(layout, "GeometryNodeCurvePrimitiveQuadrilateral")
         self.node_operator(layout, "GeometryNodeCurveStar")
-        self.node_operator(layout, "GeometryNodeKnitGeometry")
-        self.node_operator(layout, "GeometryNodeKnitSkinBinding")
-        self.node_operator(layout, "GeometryNodeKnitSurfaceGeometry")
+        self.node_operator(layout, "GeometryNodeWeaveGeometry")
+        self.node_operator(layout, "GeometryNodeWeaveSkinBinding")
+        self.node_operator(layout, "GeometryNodeWeaveSurfaceGeometry")
 
         self.draw_assets_for_catalog(layout, self.menu_path)
 

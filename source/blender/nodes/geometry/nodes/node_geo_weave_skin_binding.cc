@@ -14,7 +14,7 @@
 
 #include "node_geometry_util.hh"
 
-namespace blender::nodes::node_geo_knit_skin_binding_cc {
+namespace blender::nodes::node_geo_weave_skin_binding_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
@@ -105,18 +105,18 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
   if ((stride != 0 && (stride < 3 || rest->verts_num % stride || rest->verts_num / stride < 3)) ||
       !(span.x > 0 && span.x <= 1 && span.y > 0 && span.y <= 1 && gap >= 0 && std::isfinite(gap))) {
-    fail(TIP_("Invalid knit skin offset or patch sampling lattice"));
+    fail(TIP_("Invalid weave skin offset or patch sampling lattice"));
     return;
   }
   const auto attrs = rest->attributes();
   const auto domain = bke::AttrDomain::Point;
-  const auto a = attrs.lookup<int>("knit_skin_a", domain);
-  const auto b = attrs.lookup<int>("knit_skin_b", domain);
-  const auto c = attrs.lookup<int>("knit_skin_c", domain);
-  const auto weight = attrs.lookup<float3>("knit_skin_weights", domain);
-  const auto initial_normal = attrs.lookup<float3>("knit_skin_normal", domain);
+  const auto a = attrs.lookup<int>("weave_skin_a", domain);
+  const auto b = attrs.lookup<int>("weave_skin_b", domain);
+  const auto c = attrs.lookup<int>("weave_skin_c", domain);
+  const auto weight = attrs.lookup<float3>("weave_skin_weights", domain);
+  const auto initial_normal = attrs.lookup<float3>("weave_skin_normal", domain);
   if (!a || !b || !c || !weight || !initial_normal) {
-    fail(TIP_("Missing material binding on the knit shell"));
+    fail(TIP_("Missing material binding on the weave shell"));
     return;
   }
   const Span<float3> positions = skin->vert_positions();
@@ -130,7 +130,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     if (!(sum > 0.999 && sum < 1.001 && t.x >= -1.e-5 && t.y >= -1.e-5 && t.z >= -1.e-5) ||
         !positions.index_range().contains(index.x) || !positions.index_range().contains(index.y) ||
         !positions.index_range().contains(index.z)) {
-      fail(TIP_("Invalid skin triangle or barycentric weights. Rebind the knit shell"));
+      fail(TIP_("Invalid skin triangle or barycentric weights. Rebind the weave shell"));
       return;
     }
     const auto interpolate = [&](const Span<float3> data) {
@@ -143,7 +143,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     current[i] = interpolate(positions) + gap * n;
     if (!(math::length_squared(n) > 0 && math::length_squared(n0) > 0) ||
         !std::isfinite(math::length_squared(current[i]) + math::length_squared(base[i]))) {
-      fail(TIP_("Degenerate knit skin binding"));
+      fail(TIP_("Degenerate weave skin binding"));
       return;
     }
   }
@@ -162,9 +162,9 @@ static void node_geo_exec(GeoNodeExecParams params)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeKnitSkinBinding"_ustr);
-  ntype.ui_name = "Knit Skin Binding";
-  ntype.ui_description = "Follow a skinned character with fixed knit surface coordinates";
+  geo_node_type_base(&ntype, "GeometryNodeWeaveSkinBinding"_ustr);
+  ntype.ui_name = "Weave Skin Binding";
+  ntype.ui_description = "Follow a skinned character with fixed weave surface coordinates";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.default_width = bke::NodeWidth::_240;
   ntype.declare = node_declare;
@@ -173,4 +173,4 @@ static void node_register()
 }
 NOD_REGISTER_NODE(node_register)
 
-}  // namespace blender::nodes::node_geo_knit_skin_binding_cc
+}  // namespace blender::nodes::node_geo_weave_skin_binding_cc

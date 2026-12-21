@@ -155,10 +155,10 @@ static constexpr struct {
     {"YarnTTRTT", &KernelFilm::pass_yarn_ttrtt},
     {"YarnFront", &KernelFilm::pass_yarn_front},
     {"YarnBack", &KernelFilm::pass_yarn_back},
-    {"KnitThrough", &KernelFilm::pass_knit_through},
-    {"KnitRedirect", &KernelFilm::pass_knit_redirect},
-    {"KnitDirect", &KernelFilm::pass_knit_direct},
-    {"KnitDiffuse", &KernelFilm::pass_knit_diffuse},
+    {"WeaveThrough", &KernelFilm::pass_weave_through},
+    {"WeaveRedirect", &KernelFilm::pass_weave_redirect},
+    {"WeaveDirect", &KernelFilm::pass_weave_direct},
+    {"WeaveDiffuse", &KernelFilm::pass_weave_diffuse},
 };
 
 bool Film::has_yarn_pass(const Scene *scene)

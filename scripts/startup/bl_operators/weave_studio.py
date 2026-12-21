@@ -2,13 +2,13 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Stocking Studio. Keep authored values on the modifier and read the knit solver on demand."""
+"""Stocking Studio. Keep authored values on the modifier and read the weave solver on demand."""
 
 import bpy
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator, Panel
 
-from . import knit_paint
+from . import weave_paint
 
 
 def _node(group, kind):
@@ -29,23 +29,23 @@ def _input(mod, node, name):
 
 def bindings(mod):
     group = mod.node_group
-    skin = _node(group, 'GeometryNodeKnitSkinBinding')
+    skin = _node(group, 'GeometryNodeWeaveSkinBinding')
     source = skin.inputs["Skin"].links if skin else ()
     body = _input(mod, source[0].from_node, "Object") if source else None
     yarn = _node(group, 'GeometryNodeYarnGeometry')
     return body, _input(mod, yarn, "Material"), _input(mod, yarn, "Core Material")
 
 
-class OBJECT_OT_knit_select(Operator):
-    bl_idname = "object.knit_select"
-    bl_label = "选择针织布片"
+class OBJECT_OT_weave_select(Operator):
+    bl_idname = "object.weave_select"
+    bl_label = "选择机织布片"
     bl_description = "切换到布片所在场景并选中布片，保留各自的绘制数据"
 
     scene_name: StringProperty()
     object_name: StringProperty()
 
     def execute(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         scene = bpy.data.scenes.get(self.scene_name)
         obj = scene.objects.get(self.object_name) if scene else None
         if context.mode != 'OBJECT' or not field.modifier(obj) or obj.hide_select:
@@ -67,11 +67,11 @@ class OBJECT_OT_knit_select(Operator):
         return {'FINISHED'}
 
 
-class VIEW3D_MT_knit_patches(Menu):
+class VIEW3D_MT_weave_patches(Menu):
     bl_label = "选择布片"
 
     def draw(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         found = False
         for scene in [context.scene, *(s for s in bpy.data.scenes if s != context.scene)]:
             objects = [o for o in scene.objects if field.modifier(o)]
@@ -81,25 +81,25 @@ class VIEW3D_MT_knit_patches(Menu):
             self.layout.label(text=scene.name, icon='SCENE_DATA')
             for obj in sorted(objects, key=lambda o: o.name):
                 active = obj == context.object and scene == context.scene
-                op = self.layout.operator("object.knit_select", text=obj.name,
+                op = self.layout.operator("object.weave_select", text=obj.name,
                                           icon='CHECKMARK' if active else 'MESH_GRID')
                 op.scene_name, op.object_name = scene.name, obj.name
         if not found:
-            self.layout.label(text="尚无 Knit Surface Geometry 布片")
+            self.layout.label(text="尚无 Weave Surface Geometry 布片")
 
 
-class OBJECT_OT_knit_reset(Operator):
-    bl_idname = "object.knit_reset"
+class OBJECT_OT_weave_reset(Operator):
+    bl_idname = "object.weave_reset"
     bl_label = "重置方向"
     bl_description = "仅将当前布片恢复为横向，保留强度、拉伸上限和其他布片"
     bl_options = {'UNDO'}
 
     @classmethod
     def poll(cls, context):
-        return bool(knit_paint.supported(context) and context.object.is_editable)
+        return bool(weave_paint.supported(context) and context.object.is_editable)
 
     def execute(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         obj = context.object
         try:
             image = field.control(field.modifier(obj), field.MAP).value
@@ -110,7 +110,7 @@ class OBJECT_OT_knit_reset(Operator):
                 self.report({'INFO'}, "已是默认横向")
                 return {'CANCELLED'}
             pixels[:, :, 1:3] = (1., .5)
-            from .knit_recipe import commit_paint
+            from .weave_recipe import commit_paint
             commit_paint(context, obj, pixels)
         except (KeyError, ValueError, RuntimeError) as ex:
             self.report({'ERROR'}, str(ex))
@@ -121,7 +121,7 @@ class OBJECT_OT_knit_reset(Operator):
 def measure(context, obj):
     """Evaluate only the surface guides on an ephemeral copy. Never rewire the artist's tree."""
     import numpy as np
-    from . import knit_field as field
+    from . import weave_field as field
     mod = field.modifier(obj)
     if not mod or not mod.show_viewport:
         raise ValueError("请启用布片修改器的视口显示")
@@ -131,7 +131,7 @@ def measure(context, obj):
     group = None
     try:
         group = mod.node_group.copy()
-        surface = _node(group, 'GeometryNodeKnitSurfaceGeometry')
+        surface = _node(group, 'GeometryNodeWeaveSurfaceGeometry')
         output = next(n for n in group.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output)
         points = group.nodes.new('GeometryNodeCurveToPoints')
         points.mode = 'EVALUATED'
@@ -157,7 +157,7 @@ def measure(context, obj):
             raise ValueError(probe_mod.node_warnings[0].message)
 
         def read(name, size=1):
-            attr = mesh.attributes.get("knit_" + name)
+            attr = mesh.attributes.get("weave_" + name)
             if not attr or attr.domain != 'POINT' or not len(attr.data):
                 raise ValueError("未获得布片求解数据，请检查绑定和节点版本")
             values = field.array(attr.data, 'value' if size == 1 else 'vector', size)
@@ -183,7 +183,7 @@ _snapshot = None
 
 
 def _key(context, mod):
-    from . import knit_field as field
+    from . import weave_field as field
     group = mod.node_group
     image = field.control(mod, field.MAP).value
     return (context.scene.session_uid, context.scene.frame_current_final, mod.id_data.session_uid,
@@ -199,18 +199,18 @@ def result(context, mod):
     return None
 
 
-class OBJECT_OT_knit_measure(Operator):
-    bl_idname = "object.knit_measure"
+class OBJECT_OT_weave_measure(Operator):
+    bl_idname = "object.weave_measure"
     bl_label = "检查拉伸"
-    bl_description = "按当前针织引导点统计沿绘制方向的布面伸长，中心取最靠近 UV 中心的点"
+    bl_description = "按当前机织引导点统计沿绘制方向的布面伸长，中心取最靠近 UV 中心的点"
 
     @classmethod
     def poll(cls, context):
-        return bool(knit_paint.supported(context))
+        return bool(weave_paint.supported(context))
 
     def execute(self, context):
         global _snapshot
-        from . import knit_field as field
+        from . import weave_field as field
         _snapshot = None
         try:
             mod = field.modifier(context.object)
@@ -225,43 +225,43 @@ class OBJECT_OT_knit_measure(Operator):
         return {'FINISHED'}
 
 
-class VIEW3D_PT_knit_paint(Panel):
+class VIEW3D_PT_weave_paint(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'Knit'
+    bl_category = 'Weave'
     bl_label = "日常制作   ·   Stocking Studio"
 
     @classmethod
     def poll(cls, context):
-        # Avoid scanning large scenes on each redraw. A project has a native knit node tree.
-        return context.mode == 'OBJECT' and (knit_paint.supported(context) or
-               any(g.bl_idname == 'GeometryNodeTree' and _node(g, 'GeometryNodeKnitSurfaceGeometry')
+        # Avoid scanning large scenes on each redraw. A project has a native weave node tree.
+        return context.mode == 'OBJECT' and (weave_paint.supported(context) or
+               any(g.bl_idname == 'GeometryNodeTree' and _node(g, 'GeometryNodeWeaveSurfaceGeometry')
                    for g in bpy.data.node_groups))
 
     def draw(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         mod = field.modifier(context.object)
         layout = self.layout
-        layout.menu("VIEW3D_MT_knit_patches", text=context.object.name if mod else "选择布片",
+        layout.menu("VIEW3D_MT_weave_patches", text=context.object.name if mod else "选择布片",
                     icon='MESH_GRID')
         if not mod:
             return
         group = mod.node_group
         items = group.interface.items_tree
-        surface = _node(group, 'GeometryNodeKnitSurfaceGeometry')
+        surface = _node(group, 'GeometryNodeWeaveSurfaceGeometry')
         free = surface.inputs["Free Sheet"].default_value
         if not context.object.is_editable:
             layout.label(text="只读布片", icon='LOCKED')
             return
         if not all(k in items for k in (field.MAP, field.PREVIEW, field.LIMIT)) or (
                 not free and field.APPLY not in items):
-            layout.operator("object.knit_prepare", text="启用布片控制", icon='MODIFIER')
+            layout.operator("object.weave_prepare", text="启用布片控制", icon='MODIFIER')
             return
 
-        from .knit_workflow import draw_views
+        from .weave_workflow import draw_views
         draw_views(layout, mod)
-        from . import knit_daily
-        knit_daily.draw(layout, mod)
+        from . import weave_daily
+        weave_daily.draw(layout, mod)
         limit = field.control(mod, field.LIMIT)
         image = field.control(mod, field.MAP).value
         active = free or field.control(mod, field.APPLY).value
@@ -273,26 +273,26 @@ class VIEW3D_PT_knit_paint(Panel):
             layout.label(text=mod.node_warnings[0].message, icon='ERROR')
         if not active or not limit.value:
             layout.label(text="笔触已保留，局部拉伸未生效", icon='INFO')
-        skin = _node(group, 'GeometryNodeKnitSkinBinding')
+        skin = _node(group, 'GeometryNodeWeaveSkinBinding')
         if skin and not skin.inputs["Span U"].is_linked:
             layout.label(text="固定绑定范围，未联动布宽", icon='INFO')
 
         wm = context.window_manager
         brush = stretch.row(align=True)
-        brush.prop(wm, "knit_radius")
-        brush.prop(wm, "knit_strength", slider=True)
+        brush.prop(wm, "weave_radius")
+        brush.prop(wm, "weave_strength", slider=True)
         row = stretch.row(align=True)
-        row.operator("object.knit_paint", text="画强度", icon='BRUSH_DATA').mode = 'STRENGTH'
-        row.operator("object.knit_paint", text="画方向", icon='ORIENTATION_LOCAL').mode = 'DIRECTION'
+        row.operator("object.weave_paint", text="画强度", icon='BRUSH_DATA').mode = 'STRENGTH'
+        row.operator("object.weave_paint", text="画方向", icon='ORIENTATION_LOCAL').mode = 'DIRECTION'
         row = stretch.row(align=True)
-        row.operator("object.knit_paint", text="擦方向").mode = 'ERASE'
+        row.operator("object.weave_paint", text="擦方向").mode = 'ERASE'
         reset = row.row(align=True)
         reset.enabled = image is not None
-        reset.operator("object.knit_reset", text="重置方向")
+        reset.operator("object.weave_reset", text="重置方向")
         stretch.label(text="Enter 确认    Esc 取消    F12 渲染")
 
         box = layout.box()
-        box.operator("object.knit_measure", text="检查拉伸", icon='DRIVER_DISTANCE')
+        box.operator("object.weave_measure", text="检查拉伸", icon='DRIVER_DISTANCE')
         stats = result(context, mod)
         if stats:
             col = box.column(align=True)
@@ -310,9 +310,9 @@ class VIEW3D_PT_knit_paint(Panel):
 
 
 classes = (
-    OBJECT_OT_knit_select,
-    VIEW3D_MT_knit_patches,
-    OBJECT_OT_knit_reset,
-    OBJECT_OT_knit_measure,
-    VIEW3D_PT_knit_paint,
+    OBJECT_OT_weave_select,
+    VIEW3D_MT_weave_patches,
+    OBJECT_OT_weave_reset,
+    OBJECT_OT_weave_measure,
+    VIEW3D_PT_weave_paint,
 )

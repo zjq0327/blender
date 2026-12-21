@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Material-space knitting controls. No dependence on a viewport or an active area."""
+"""Material-space weaving controls. No dependence on a viewport or an active area."""
 
 import math
 
@@ -11,10 +11,10 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 MAP = "Stretch Map"
-PREVIEW = "Knit Canvas"
+PREVIEW = "Weave Canvas"
 LIMIT = "布料拉伸 %"
 APPLY = "应用局部拉伸"
-REST = "knit_paint_reference"
+REST = "weave_paint_reference"
 SIZE = 512
 
 
@@ -22,7 +22,7 @@ def modifier(obj):
     if obj and obj.type == 'MESH':
         for mod in obj.modifiers:
             if mod.type == 'NODES' and mod.node_group:
-                if any(n.bl_idname == 'GeometryNodeKnitSurfaceGeometry' for n in mod.node_group.nodes):
+                if any(n.bl_idname == 'GeometryNodeWeaveSurfaceGeometry' for n in mod.node_group.nodes):
                     return mod
     return None
 
@@ -36,25 +36,25 @@ def prepare(obj, *, studio=False):
     """Expose the map per modifier. The light editing branch is never selected for renders."""
     mod = modifier(obj)
     if not mod or not obj.is_editable:
-        raise ValueError("请选择可编辑的针织布片")
+        raise ValueError("请选择可编辑的机织布片")
     original = mod.node_group
     items = original.interface.items_tree
     prepared = PREVIEW in items
-    binds = [n for n in original.nodes if n.bl_idname == 'GeometryNodeKnitSurfaceGeometry']
+    binds = [n for n in original.nodes if n.bl_idname == 'GeometryNodeWeaveSurfaceGeometry']
     if len(binds) != 1:
-        raise ValueError("每个布片修改器需要一个 Knit Surface Geometry")
+        raise ValueError("每个布片修改器需要一个 Weave Surface Geometry")
     bind = binds[0]
     if not bind.inputs["Surface"].is_linked or not bind.inputs["Curve"].is_linked:
-        raise ValueError("请先连接针织曲线和控制袜壳")
+        raise ValueError("请先连接机织曲线和控制袜壳")
     if prepared != (MAP in items) or (not prepared and bind.inputs[MAP].is_linked):
         raise ValueError("当前拉伸图已有自定义连接，请检查节点组")
-    knit = bind.inputs["Curve"].links[0].from_node
+    weave = bind.inputs["Curve"].links[0].from_node
     extra = []
     if studio:
-        if knit.bl_idname != 'GeometryNodeKnitGeometry':
-            raise ValueError("需要由 Knit Geometry 直接提供针织曲线")
+        if weave.bl_idname != 'GeometryNodeWeaveGeometry':
+            raise ValueError("需要由 Weave Geometry 直接提供机织曲线")
         if LIMIT not in items:
-            extra.append((LIMIT, "Float", knit, "Stretch", knit.inputs["Stretch"].default_value))
+            extra.append((LIMIT, "Float", weave, "Stretch", weave.inputs["Stretch"].default_value))
         if APPLY not in items and not bind.inputs["Free Sheet"].default_value:
             extra.append((APPLY, "Bool", bind, "Apply Paint", True))
         if any(node.inputs[key].is_linked for _, _, node, key, _ in extra):
@@ -66,7 +66,7 @@ def prepare(obj, *, studio=False):
             for n in original.nodes):
         raise ValueError("需连接几何节点组输入和输出")
     group = original.copy()
-    group.name = "Knit Paint  |  " + obj.name
+    group.name = "Weave Paint  |  " + obj.name
     try:
         if not prepared:
             _add_canvas(group, bind.name)
@@ -76,7 +76,7 @@ def prepare(obj, *, studio=False):
             item.force_non_field = True
             if name == LIMIT:
                 item.min_value, item.max_value = 0.0, 30.0
-                item.description = "针织横向拉伸上限，局部目标为上限乘以强度"
+                item.description = "机织横向拉伸上限，局部目标为上限乘以强度"
             else:
                 item.description = "关闭局部变形以对照统一拉伸，保留绘制数据"
             item.default_value = value
@@ -171,7 +171,7 @@ def commit(obj, pixels):
     """Publish an immutable packed image. Never change another modifier's image in place."""
     mod = modifier(obj)
     h, w = pixels.shape[:2]
-    image = bpy.data.images.new("Knit Field  |  " + obj.name, width=w, height=h,
+    image = bpy.data.images.new("Weave Field  |  " + obj.name, width=w, height=h,
                                 alpha=True, float_buffer=True)
     image.colorspace_settings.name = 'Non-Color'
     image.alpha_mode = 'CHANNEL_PACKED'
@@ -259,7 +259,7 @@ class Shell:
     @classmethod
     def evaluated(cls, obj, context, pixels):
         mod = modifier(obj)
-        bind = next(n for n in mod.node_group.nodes if n.bl_idname == 'GeometryNodeKnitSurfaceGeometry')
+        bind = next(n for n in mod.node_group.nodes if n.bl_idname == 'GeometryNodeWeaveSurfaceGeometry')
         ev = obj.evaluated_get(context.evaluated_depsgraph_get())
         m = ev.data
         if REST not in m.attributes:

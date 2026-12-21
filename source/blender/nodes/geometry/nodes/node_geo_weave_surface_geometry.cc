@@ -16,42 +16,42 @@
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
 
-#include "node_geo_knit_deform.hh"
+#include "node_geo_weave_deform.hh"
 #include "node_geometry_util.hh"
 
-namespace blender::nodes::node_geo_knit_surface_geometry_cc {
+namespace blender::nodes::node_geo_weave_surface_geometry_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.add_input<decl::Geometry>("Curve"_ustr)
       .supported_type(GeometryComponent::Type::Curve)
-      .description("Flat courses from Knit Geometry with knit_uv and s0_um");
+      .description("Flat yarns from Weave Geometry with weave_uv and s0_um");
   b.add_input<decl::Geometry>("Surface"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
-      .description("Static worn mesh, built from the relaxed shell with the knit fit applied once");
+      .description("Static worn mesh, built from the relaxed shell with the weave fit applied once");
   b.add_input<decl::String>("UV Map"_ustr)
       .default_value("UVMap")
-      .description("One continuous UV sheet, U along a course and V across courses");
+      .description("One continuous UV sheet, U along the weft, V along the warp");
   b.add_input<decl::Bool>("Close U"_ustr)
-      .description("Join each course across a welded U seam, retaining its full reference length");
+      .description("Join weft-only guides across a welded U seam, retaining its full reference length");
   b.add_input<decl::Geometry>("Pose"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Optional posed copy of Surface with matching topology and vertex order");
   b.add_input<decl::Image>("Stretch Map"_ustr)
       .description("Optional Non-Color data. R controls strength and GB encode the double angle "
-                   "from the course direction. Unassigned means full strength along U");
+                   "from the U direction. Unassigned means full strength along U");
   b.add_input<decl::Bool>("Apply Paint"_ustr)
       .default_value(true)
       .description("Fit a shared deformation field to the painted material targets");
   b.add_input<decl::Bool>("Free Sheet"_ustr)
       .description("Unbounded XY swatch in the rest frame, without a pose or periodic seam");
   b.add_input<decl::Bool>("Refine Paint"_ustr)
-      .description("Refine the directional stretch on the actual stitch samples after smoothing");
+      .description("Refine the directional stretch on the actual yarn samples after smoothing");
   b.add_output<decl::Geometry>("Curve"_ustr)
       .description("Surface guides with triangle indices, barycentric weights and signed heights");
 }
 
-/* Sample at texel centers. Only U on a closed course is periodic. Filtering the double
+/* Sample at texel centers. Only U on a closed guide is periodic. Filtering the double
  * angle before normalizing makes 179 and 1 degrees interpolate through horizontal. */
 static float3 sample_paint(const ImBuf &buf, const float2 uv, const bool close)
 {
@@ -100,7 +100,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     return;
   }
   if (!mesh || mesh->faces_num == 0 || !data || data->geometry.wrap().is_empty()) {
-    fail(TIP_("Connect flat knit curves and a realized control mesh with faces"));
+    fail(TIP_("Connect flat warp and weft guides and a realized control mesh with faces"));
     return;
   }
   if (!posed && params.node().input_by_identifier("Pose"_ustr)->is_directly_linked()) {
@@ -115,13 +115,13 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
   bke::CurvesGeometry &curves = data->geometry.wrap();
   const bke::AttributeAccessor attrs = curves.attributes();
-  const auto uv = attrs.lookup<float2>("knit_uv", bke::AttrDomain::Point);
+  const auto uv = attrs.lookup<float2>("weave_uv", bke::AttrDomain::Point);
   const auto rest = attrs.lookup<float>("s0_um", bke::AttrDomain::Point);
   const auto map = mesh->attributes().lookup<float2>(name);
   if (!map || map.domain != bke::AttrDomain::Corner || !uv || !rest ||
-      attrs.contains("knit_triangle"))
+      attrs.contains("weave_triangle"))
   {
-    fail(TIP_("Use a face corner UV map and unmapped courses from Knit Geometry"));
+    fail(TIP_("Use a face corner UV map and unmapped guides from Weave Geometry"));
     return;
   }
   const VArraySpan<float2> uv_map(map.varray);
@@ -143,36 +143,58 @@ static void node_geo_exec(GeoNodeExecParams params)
   const VArraySpan<float2> coords(uv.varray);
   for (const float2 coord : coords) {
     if (!(coord.x >= 0 && coord.x <= 1 && coord.y >= 0 && coord.y <= 1)) {
-      fail(TIP_("Knit coordinates must be in the unit UV square"));
+      fail(TIP_("Weave coordinates must be in the unit UV square"));
       return;
     }
   }
   const Span<float3> flat = curves.positions();
   const auto point = bke::AttrDomain::Point;
-  const auto extension = attrs.lookup_or_default<float>("knit_extension", point, 0.0f);
-  const auto rest_pos = attrs.lookup<float3>("knit_rest_position", point);
-  const auto rest_uv = attrs.lookup<float2>("knit_rest_uv", point);
+  const auto extension = attrs.lookup_or_default<float>("weave_extension", point, 0.0f);
+  const auto rest_pos = attrs.lookup<float3>("weave_rest_position", point);
+  const auto rest_uv = attrs.lookup<float2>("weave_rest_uv", point);
   const auto col = attrs.lookup<int>("column_id", point);
   const bool solve = free_sheet || (apply && paint);
-  if (solve && (!rest_pos || !rest_uv || !col || !attrs.contains("knit_extension"))) {
-    fail(TIP_("Paint deformation requires rest positions and material coordinates from Knit Geometry"));
+  if (solve && (!rest_pos || !rest_uv || !col || !attrs.contains("weave_extension"))) {
+    fail(TIP_("Paint deformation requires rest positions and material coordinates from Weave Geometry"));
     return;
   }
 
-  /* Work in lengths, not normalized UV distances. The initial point is the lower
-   * left sinker of the first course, independent of the number of samples. */
-  const double2 size = rest_pos ? -2.0 * double2(rest_pos.varray[0].x, rest_pos.varray[0].y) :
-                                  double2(1);
-  const double2 extent = -2.0 * double2(flat[0].x, flat[0].y);
-  if (solve && (!(size.x > 0 && size.y > 0 && extent.x > 0 && extent.y > 0) ||
-                !std::isfinite(math::length_squared(size) + math::length_squared(extent)))) {
-    fail(TIP_("Invalid dimensions on the relaxed knit sheet"));
-    return;
+  /* The first point of a woven yarn lies halfway across a cell. Measure
+   * the entire grid using the ends of both orthogonal yarn families. */
+  double2 size(1), extent(1);
+  int columns = 1, rows = 1;
+  if (solve) {
+    const auto row = attrs.lookup<int>("row_id", point);
+    if (!row) {
+      fail(TIP_("Missing weft row indices"));
+      return;
+    }
+    double2 lo(flat[0].x, flat[0].y), hi = lo;
+    double2 lo0(rest_pos.varray[0].x, rest_pos.varray[0].y), hi0 = lo0;
+    for (const int i : flat.index_range()) {
+      const float3 p0 = rest_pos.varray[i];
+      const double2 p(flat[i].x, flat[i].y), r(p0.x, p0.y);
+      hi = math::max(hi, p);
+      lo = math::min(lo, p);
+      hi0 = math::max(hi0, r);
+      lo0 = math::min(lo0, r);
+      columns = std::max(columns, std::clamp(col.varray[i], 0, 63) + 1);
+      rows = std::max(rows, std::clamp(row.varray[i], 0, 63) + 1);
+    }
+    size = hi0 - lo0;
+    extent = hi - lo;
+    if (!(size.x > 0 && size.y > 0 && extent.x > 0 && extent.y > 0) ||
+        !std::isfinite(math::length_squared(size) + math::length_squared(extent))) {
+      fail(TIP_("Invalid dimensions on the weave sheet"));
+      return;
+    }
   }
-  const double2 fit = free_sheet || !rest_pos ? double2(1) : extent / size;
-  const int columns = col ? std::clamp(col.varray[flat.size() - 1], 0, 63) + 1 : 1;
-  const int rows = int(std::min<int64_t>(curves.curves_num(), 64));
-  knit_deform::Sheet sheet(columns, rows, size, extension.varray[0], close, free_sheet);
+  /* The paint solver is optional. Guides already include the global width
+   * stretch when paint is disabled, so the measurement must include it too. */
+  const double2 fit = free_sheet || !rest_pos ? double2(1) :
+                      solve                   ? extent / size :
+                                                double2(1.0 + extension.varray[0], 1.0);
+  weave_deform::Sheet sheet(columns, rows, size, extension.varray[0], close, free_sheet);
   Array<float3> samples(flat.size());
   bool solved = true;
   bool changed = false;
@@ -186,7 +208,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     if (solve) {
       solved = sheet.solve(fit, [&](const float2 p) {
         const float3 rgb = sample(p);
-        const knit_deform::Target t(rgb);
+        const weave_deform::Target t(rgb);
         changed |= t.fraction != 1.0 || t.axis2 != double2(1, 0);
         return rgb;
       });
@@ -217,7 +239,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     read_field(nullptr);
   }
   if (!solved) {
-    fail(TIP_("The knit sheet solver did not converge"));
+    fail(TIP_("The weave sheet solver did not converge"));
     return;
   }
 
@@ -227,7 +249,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
   Array<float2> binding(flat.size());
   Array<float3> sheet_positions(flat.size());
-  Array<knit_deform::Frame> frames(flat.size());
+  Array<weave_deform::Frame> frames(flat.size());
   for (const int i : flat.index_range()) {
     binding[i] = coords[i];
     sheet_positions[i] = flat[i];
@@ -241,18 +263,14 @@ static void node_geo_exec(GeoNodeExecParams params)
       fail(TIP_("Invalid relaxed material coordinates"));
       return;
     }
-    const double3 delta = sheet.at(material);
+    const double2 delta = sheet.at(material);
     frames[i] = sheet.frame(material, fit);
     if (!(frames[i].determinant() > 1.e-5)) {
-      fail(TIP_("Knit deformation folds over. Reduce contrast or broaden the stroke"));
+      fail(TIP_("Weave deformation folds over. Reduce contrast or broaden the stroke"));
       return;
     }
-    /* Preserve the legacy lobe/crown correction only in proportion to the local
-     * horizontal component. Never scale the through-thickness wave or yarn radius. */
-    const double2 baseline = double2(p.x, p.y) * fit;
-    const double2 profile = double2(flat[i].x, flat[i].y) - baseline;
-    const double shape = free_sheet ? 0.0 : std::clamp(delta.z, 0.0, 1.0);
-    const double2 q = baseline + double2(delta.x, delta.y) + shape * profile;
+    /* Apply the same in-plane displacement to both sides of a crossing. */
+    const double2 q = double2(p.x, p.y) * fit + delta;
     sheet_positions[i] = float3(float(q.x), float(q.y), p.z);
     if (free_sheet) {
       binding[i] = rest_uv.varray[i];
@@ -263,7 +281,7 @@ static void node_geo_exec(GeoNodeExecParams params)
       b.x -= std::floor(b.x);
     }
     if (!(b.x >= -1.e-5 && b.x <= 1.00001 && b.y >= -1.e-5 && b.y <= 1.00001)) {
-      fail(TIP_("Knit deformation leaves the fitted sheet"));
+      fail(TIP_("Weave deformation leaves the fitted sheet"));
       return;
     }
     binding[i] = float2(float(std::clamp(b.x, 0.0, 1.0)), float(std::clamp(b.y, 0.0, 1.0)));
@@ -283,7 +301,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     if (hit.type != Sampler::ResultType::Ok) {
       fail(std::string(hit.type == Sampler::ResultType::Multiple ? "Overlapping UVs" :
                                                                     "Missing UV coverage") +
-           " at knit point " + std::to_string(i));
+           " at weave point " + std::to_string(i));
       return;
     }
     const int3 tri = tris[hit.tri_index];
@@ -318,13 +336,17 @@ static void node_geo_exec(GeoNodeExecParams params)
   for (const int row : curves.curves_range()) {
     const IndexRange range = ranges[row];
     if (curves.cyclic()[row] || range.size() < 4 || curves.curve_types()[row] != CURVE_TYPE_POLY) {
-      fail(TIP_("Use one open poly spline per course"));
+      fail(TIP_("Use one open poly spline per yarn"));
       return;
     }
     const int a = range.first(), b = range.last();
     ends[row] = b;
     periods[row] = rest.varray[b] - rest.varray[a];
     if (close) {
+      if (std::abs(coords[a].x - coords[b].x) < 0.99f) {
+        fail(TIP_("Close U requires weft-only guides. Warp yarns run along V"));
+        return;
+      }
       const float width = math::distance(flat[a], flat[b]);
       const auto seam_matches = [&](Span<float3> p, Span<float3> n) {
         const float3 before = math::normalize(p[b] - p[b - 1]);
@@ -335,38 +357,38 @@ static void node_geo_exec(GeoNodeExecParams params)
       if (!(periods[row] > 0) || !seam_matches(worn, worn_normals) ||
           (posed && !seam_matches(mapped, directions)))
       {
-        fail("U seam does not match position, normal or tangent on course " + std::to_string(row));
+        fail("U seam does not match position, normal or tangent on yarn " + std::to_string(row));
         return;
       }
     }
   }
 
   auto dst = curves.attributes_for_write();
-  auto bound = dst.lookup_or_add_for_write_only_span<float2>("knit_bound_uv", point);
-  auto sheet_pos = dst.lookup_or_add_for_write_only_span<float3>("knit_sheet_position", point);
-  auto actual = dst.lookup_or_add_for_write_only_span<float>("knit_actual_percent", point);
-  auto error = dst.lookup_or_add_for_write_only_span<float>("knit_error_percent", point);
-  auto principal = dst.lookup_or_add_for_write_only_span<float2>("knit_actual_axis2", point);
-  auto area = dst.lookup_or_add_for_write_only_span<float>("knit_area_ratio", point);
-  auto solve_scale = dst.lookup_or_add_for_write_only_span<float>("knit_solve_scale", point);
-  auto strength = dst.lookup_or_add_for_write_only_span<float>("knit_paint_strength", point);
-  auto axis = dst.lookup_or_add_for_write_only_span<float2>("knit_paint_axis2", point);
-  auto target = dst.lookup_or_add_for_write_only_span<float>("knit_target_percent", point);
-  auto triangle = dst.lookup_or_add_for_write_only_span<int>("knit_triangle", point);
-  auto weights = dst.lookup_or_add_for_write_only_span<float3>("knit_barycentric", point);
-  auto height = dst.lookup_or_add_for_write_only_span<float>("knit_height", point);
-  auto direction = dst.lookup_or_add_for_write_only_span<float3>("knit_normal", point);
-  auto base = dst.lookup_or_add_for_write_only_span<float3>("knit_worn_position", point);
-  auto base_normal = dst.lookup_or_add_for_write_only_span<float3>("knit_worn_normal", point);
+  auto bound = dst.lookup_or_add_for_write_only_span<float2>("weave_bound_uv", point);
+  auto sheet_pos = dst.lookup_or_add_for_write_only_span<float3>("weave_sheet_position", point);
+  auto actual = dst.lookup_or_add_for_write_only_span<float>("weave_actual_percent", point);
+  auto error = dst.lookup_or_add_for_write_only_span<float>("weave_error_percent", point);
+  auto principal = dst.lookup_or_add_for_write_only_span<float2>("weave_actual_axis2", point);
+  auto area = dst.lookup_or_add_for_write_only_span<float>("weave_area_ratio", point);
+  auto solve_scale = dst.lookup_or_add_for_write_only_span<float>("weave_solve_scale", point);
+  auto strength = dst.lookup_or_add_for_write_only_span<float>("weave_paint_strength", point);
+  auto axis = dst.lookup_or_add_for_write_only_span<float2>("weave_paint_axis2", point);
+  auto target = dst.lookup_or_add_for_write_only_span<float>("weave_target_percent", point);
+  auto triangle = dst.lookup_or_add_for_write_only_span<int>("weave_triangle", point);
+  auto weights = dst.lookup_or_add_for_write_only_span<float3>("weave_barycentric", point);
+  auto height = dst.lookup_or_add_for_write_only_span<float>("weave_height", point);
+  auto direction = dst.lookup_or_add_for_write_only_span<float3>("weave_normal", point);
+  auto base = dst.lookup_or_add_for_write_only_span<float3>("weave_worn_position", point);
+  auto base_normal = dst.lookup_or_add_for_write_only_span<float3>("weave_worn_normal", point);
   if (!triangle || !weights || !height || !direction || !base || !base_normal || !strength ||
       !axis || !target || !bound || !sheet_pos || !actual || !error || !principal || !area ||
       !solve_scale)
   {
-    fail(TIP_("Incompatible existing knit binding attributes"));
+    fail(TIP_("Incompatible existing weave binding attributes"));
     return;
   }
   for (const int i : flat.index_range()) {
-    const knit_deform::Target t(samples[i]);
+    const weave_deform::Target t(samples[i]);
     strength.span[i] = float(t.fraction);
     axis.span[i] = float2(t.axis2);
     target.span[i] = 100.0f * extension.varray[i] * strength.span[i];
@@ -403,10 +425,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   curves.positions_for_write().copy_from(mapped);
   curves.tag_positions_changed();
   if (close) {
-    auto period = dst.lookup_or_add_for_write_only_span<float>("knit_period_um",
+    auto period = dst.lookup_or_add_for_write_only_span<float>("weave_period_um",
                                                                bke::AttrDomain::Curve);
     if (!period) {
-      fail(TIP_("Incompatible knit_period_um attribute"));
+      fail(TIP_("Incompatible weave_period_um attribute"));
       return;
     }
     period.span.copy_from(periods);
@@ -422,9 +444,9 @@ static void node_geo_exec(GeoNodeExecParams params)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeKnitSurfaceGeometry"_ustr);
-  ntype.ui_name = "Knit Surface Geometry";
-  ntype.ui_description = "Bind knit courses to a UV surface and retain their signed loop heights";
+  geo_node_type_base(&ntype, "GeometryNodeWeaveSurfaceGeometry"_ustr);
+  ntype.ui_name = "Weave Surface Geometry";
+  ntype.ui_description = "Bind warp and weft to a UV surface, preserving crimp heights";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.default_width = bke::NodeWidth::_240;
   ntype.declare = node_declare;
@@ -433,4 +455,4 @@ static void node_register()
 }
 NOD_REGISTER_NODE(node_register)
 
-}  // namespace blender::nodes::node_geo_knit_surface_geometry_cc
+}  // namespace blender::nodes::node_geo_weave_surface_geometry_cc

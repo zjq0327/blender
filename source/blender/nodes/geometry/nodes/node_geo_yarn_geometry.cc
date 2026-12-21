@@ -56,7 +56,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Curve"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Curve)
-      .description("Open guides or periodic courses from Knit Surface Geometry");
+      .description("Open guides or periodic guides from Weave Surface Geometry");
   b.add_input<decl::Material>("Material"_ustr)
       .description("Material of the ordinary filaments or outer wraps");
   b.add_input<decl::Menu>("Packing"_ustr)
@@ -185,8 +185,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Smallest filament gap across different guides, zero for one guide");
   b.add_output<decl::Float>("Min Bend Radius (µm)"_ustr)
       .description("Smallest sampled filament bend radius, zero for straight paths");
-  b.add_output<decl::Int>("Problem Loop"_ustr).description("First unsafe knit loop, or -1");
-  b.add_output<decl::Int>("Other Loop"_ustr).description("Second unsafe knit loop, or -1");
+  b.add_output<decl::Int>("Problem Crossing"_ustr).description("First unsafe crossing, or -1");
+  b.add_output<decl::Int>("Other Crossing"_ustr).description("Second unsafe crossing, or -1");
   b.add_output<decl::Float>("Thickness (µm)"_ustr).description("Maximum local envelope thickness");
   b.add_output<decl::Float>("Core Length (µm)"_ustr).available(covered);
   b.add_output<decl::Float>("Wrap Length (µm)"_ustr)
@@ -308,7 +308,7 @@ struct YarnProfile {
     write("filament_id", [](int strand, int) { return strand; });
     if (!source_indices.is_empty()) {
       const bke::AttributeAccessor attrs = guide->geometry.wrap().attributes();
-      for (const StringRef name : {"course_id", "column_id", "loop_id"}) {
+      for (const StringRef name : {"row_id", "column_id", "crossing_id", "weave_axis"}) {
         if (const auto values = attrs.lookup<int>(name, bke::AttrDomain::Point)) {
           write(name, [&](int, int i) { return values.varray[source_indices[i]]; });
         }
@@ -319,8 +319,7 @@ struct YarnProfile {
     write("twist_turns_per_mm", [&](int, int i) { return rates[i]; });
     write("current_twist_turns_per_mm", [&](int, int i) { return rates[i] / stretch[i]; });
     write("twist_angle_rad", [&](int, int i) { return phase + rotations[i]; });
-    write("knit_compression", [&](int, int i) { return sections[i].compression; });
-    write("gap_um", [&](int, int i) { return sections[i].gap; });
+      write("gap_um", [&](int, int i) { return sections[i].gap; });
     write("flattening_ratio", [&](int, int i) { return sections[i].ratio; });
     write("flattening_angle_rad", [&](int, int i) { return sections[i].angle; });
     write("yarn_width_um", [&](int, int i) { return sections[i].width; });
@@ -358,18 +357,18 @@ static bool sample_guide(const Curves &guide,
     return false;
   }
   const bke::AttributeAccessor attrs = curves.attributes();
-  if (const auto normals = attrs.lookup<float3>("knit_normal", bke::AttrDomain::Point)) {
+  if (const auto normals = attrs.lookup<float3>("weave_normal", bke::AttrDomain::Point)) {
     profile.surface_normal = normals.varray[controls.start()];
   }
   const bool cyclic = curves.cyclic()[index];
   Array<float3> unrolled;
   float period = 0.0f;
   if (cyclic) {
-    const auto lengths = attrs.lookup<float>("knit_period_um", bke::AttrDomain::Curve);
+    const auto lengths = attrs.lookup<float>("weave_period_um", bke::AttrDomain::Curve);
     if (!lengths || !attrs.contains("s0_um") || attrs.contains("twist_turns_per_mm") ||
         curves.curve_types()[index] != CURVE_TYPE_POLY || points.size() < 3 || axis.size() < 4)
     {
-      error = "A closed guide needs a periodic knit polyline, uniform twist and at least 3 segments";
+      error = "A closed guide needs a periodic polyline, uniform twist and at least 3 segments";
       return false;
     }
     period = lengths.varray[index];
@@ -393,7 +392,7 @@ static bool sample_guide(const Curves &guide,
     }
   }
   if (curves.curve_types()[index] == CURVE_TYPE_POLY &&
-      (attrs.contains("loop_id") || attrs.contains("column_id") || attrs.contains("course_id")))
+      (attrs.contains("crossing_id") || attrs.contains("column_id") || attrs.contains("row_id")))
   {
     profile.source_indices.reinitialize(axis.size());
   }
@@ -447,10 +446,6 @@ static bool sample_guide(const Curves &guide,
     return false;
   }
   Array<float> spreads(profile.single_cover && attrs.contains("scy_spread") ? points.size() : 0);
-  const bool knit = attrs.contains("knit_extension") && !profile.wrap_pitch &&
-                    !profile.target_width;
-  Array<float> extension(knit ? points.size() : 0);
-  Array<float> crown(knit && attrs.contains("knit_crown") ? points.size() : 0);
   Array<float> gaps(attrs.contains("gap_um") ? points.size() : 0);
   Array<float> ratios(attrs.contains("flattening_ratio") ? points.size() : 0);
   Array<float> angles(attrs.contains("flattening_angle_rad") ? points.size() : 0);
@@ -467,8 +462,7 @@ static bool sample_guide(const Curves &guide,
     }
     return true;
   };
-  if (!valid("knit_extension", extension, false) || !valid("knit_crown", crown, false) ||
-      !valid("gap_um", gaps, true) || !valid("flattening_ratio", ratios, true) ||
+  if (!valid("gap_um", gaps, true) || !valid("flattening_ratio", ratios, true) ||
       !valid("flattening_angle_rad", angles, false) || !valid("scy_spread", spreads, true))
   {
     return false;
@@ -520,7 +514,7 @@ static bool sample_guide(const Curves &guide,
     const double delta = s0 - rest[prev];
     const double f = delta / (rest[next] - rest[prev]);
     if (!profile.source_indices.is_empty()) {
-      /* A boundary belongs to its outgoing stitch. Snap float round-off at the seam. */
+      /* A boundary belongs to its outgoing segment. Snap float round-off at the seam. */
       const double tolerance = 2 * std::numeric_limits<float>::epsilon() * profile.rest_um;
       const int source = rest[next] - s0 <= tolerance ? next : prev;
       profile.source_indices[i] = controls.start() + (cyclic && source == controls.size() ? 0 : source);
@@ -530,12 +524,7 @@ static bool sample_guide(const Curves &guide,
       return values.is_empty() ? fallback :
                                  math::interpolate(values[prev], values[next], float(f));
     };
-    /* The reference Compact preset closes 1/6 of its clearance at 30 percent
-     * extension. An authored gap profile takes priority. Covered yarns retain
-     * their helical cross section and use their own core/cover dimensions. */
-    const float response = std::clamp(at(extension, 0.0f) / 0.30f, 0.0f, 1.0f);
-    section.gap = at(gaps, section.gap * (1.0f - response / 6.0f));
-    section.compression = 0.03f * response * std::clamp(at(crown, 0.0f), 0.0f, 1.0f);
+    section.gap = at(gaps, section.gap);
     section.spread = at(spreads, section.spread);
     section.ratio = at(ratios, section.ratio);
     section.angle = at(angles, section.angle);
@@ -715,13 +704,13 @@ static void node_geo_exec(GeoNodeExecParams params)
     const VArray<bool> flags = guide->geometry.wrap().cyclic();
     for (const int row : IndexRange(guides)) {
       if (flags[row] != cyclic) {
-        fail(TIP_("Use separate Yarn Geometry nodes for open and closed courses"));
+        fail(TIP_("Use separate Yarn Geometry nodes for open and closed guides"));
         return;
       }
     }
   }
   if (cyclic && packing == Realistic) {
-    fail(TIP_("Use a periodic packing without random migration on closed courses"));
+    fail(TIP_("Use a periodic packing without random migration on closed guides"));
     return;
   }
   const int64_t total_points = int64_t(guides) * count * samples;
@@ -835,7 +824,7 @@ static void node_geo_exec(GeoNodeExecParams params)
       profile.constant_twist(float(adjusted));
       if (covered) {
         if (std::abs(adjusted) < 1e-7) {
-          fail(TIP_("The course is too short for a full wrap"));
+          fail(TIP_("The yarn is too short for a full wrap"));
           return;
         }
         profile.wrap_pitch = float(profile.rest_um / std::abs(adjusted));
@@ -850,7 +839,7 @@ static void node_geo_exec(GeoNodeExecParams params)
       fail(TIP_("Invalid axial length or twist"));
       return;
     }
-    /* Use the largest local rate. Opposite lobes can cancel in the total. */
+    /* Use the largest local rate. Opposing twists can cancel in the total. */
     if (count > 1 && profile.max_rate * profile.rest_um * 24.0 > 1000.0 * segments + 1e-6) {
       fail(TIP_("Increase Segments to sample the strongest local twist at 24 segments per turn"));
       return;
@@ -908,11 +897,11 @@ static void node_geo_exec(GeoNodeExecParams params)
   curve_clearance::ClearanceReport report;
   const bool valid = check_yarn_clearance(
       paths.positions(), samples, diameters, min_gap, error, report, count, cyclic, point_diameters);
-  const auto loops = paths.attributes().lookup<int>("loop_id", bke::AttrDomain::Point);
-  const int first = loops && report.first >= 0 ? loops.varray[report.first] : -1;
-  const int second = loops && report.second >= 0 ? loops.varray[report.second] : -1;
-  params.set_output("Problem Loop"_ustr, first);
-  params.set_output("Other Loop"_ustr, second);
+  const auto crossings = paths.attributes().lookup<int>("crossing_id", bke::AttrDomain::Point);
+  const int first = crossings && report.first >= 0 ? crossings.varray[report.first] : -1;
+  const int second = crossings && report.second >= 0 ? crossings.varray[report.second] : -1;
+  params.set_output("Problem Crossing"_ustr, first);
+  params.set_output("Other Crossing"_ustr, second);
   params.set_output("Min Bend Radius (µm)"_ustr,
                     std::isfinite(report.bend_radius) ? float(report.bend_radius * um_per_bu) :
                                                         0.0f);
@@ -920,9 +909,9 @@ static void node_geo_exec(GeoNodeExecParams params)
                     std::isfinite(report.cross_gap) ? float(report.cross_gap * um_per_bu) : 0.0f);
   if (!valid) {
     if (first >= 0) {
-      std::string message = "Knit loop " + std::to_string(first);
+      std::string message = "Weave crossing " + std::to_string(first);
       if (second >= 0) {
-        message += " and loop " + std::to_string(second);
+        message += " and crossing " + std::to_string(second);
       }
       error = message + ": " + error;
     }

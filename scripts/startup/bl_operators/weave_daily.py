@@ -10,33 +10,26 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorPro
                        PointerProperty, StringProperty)
 from bpy.types import Menu, Operator, PropertyGroup
 
-from . import knit_recipe as r
+from . import weave_recipe as r
 
 LOOK = ("color", "dye", "rough", "deluster")
-LEVELS = {"LOW": .75, "MID": .875, "HIGH": 1.125}
+LEVELS = {"LOW": .75, "MID": .875, "HIGH": 1.0}
 LABELS = {"LOW": "低", "MID": "中", "HIGH": "高"}
-# The tighter pitch needs more lateral separation at inter-row crossings.
-HIGH_LOBE = 1.09
-HIGH_ROW_SCALE = 1.075
-LOBE_SOCKET = "Loop Lobe Scale"
-# The first row spans a complete loop. Each additional row adds one course.
-EXTRA = 580 / 380 - 1
 
 
 def mark_edited(opt, context):
     opt.edited = True
 
 
-class KnitDailyOptions(PropertyGroup):
+class WeaveDailyOptions(PropertyGroup):
     columns: IntProperty(default=0)
     rows: IntProperty()
     pitch: FloatProperty()
     spacing: FloatProperty()
-    original_lobe: FloatProperty(default=1.)
     applied: StringProperty(default="HIGH")
     edited: BoolProperty(default=False)
-    density: EnumProperty(name="编织密度", default="HIGH", items=tuple(
-        (key, LABELS[key], "保持绑定区域，调整针数和行数" if key != "HIGH" else "加密线圈并调整侧弯，保持布片范围和丝径")
+    density: EnumProperty(name="机织密度", default="HIGH", items=tuple(
+        (key, LABELS[key], "固定布片范围和丝径，改变经纬纱根数")
         for key in LEVELS))
     color: FloatVectorProperty(name="染色", subtype='COLOR', size=3, min=0, max=1, update=mark_edited)
     dye: FloatProperty(name="染色浓度", min=0., soft_max=4., update=mark_edited)
@@ -45,22 +38,19 @@ class KnitDailyOptions(PropertyGroup):
 
 
 def register():
-    bpy.types.Object.knit_daily = PointerProperty(type=KnitDailyOptions)
+    bpy.types.Object.weave_daily = PointerProperty(type=WeaveDailyOptions)
 
 
 def unregister():
-    del bpy.types.Object.knit_daily
+    del bpy.types.Object.weave_daily
 
 
 def grid(opt, level):
     # Always use the original dimensions, even after a save/reopen or repeated edits.
     scale = LEVELS[level]
     cols = max(1, round(opt.columns * scale))
-    # Limit course compression on short patches during bending. Always round
-    # from the stored rest grid so that edits and reloads cannot compound.
-    row_scale = HIGH_ROW_SCALE if level == 'HIGH' else scale
-    rows = max(1, round((opt.rows + EXTRA) * row_scale - EXTRA))
-    return cols, rows, opt.pitch * opt.columns / cols, opt.spacing * (opt.rows + EXTRA) / (rows + EXTRA)
+    rows = max(1, round(opt.rows * scale))
+    return cols, rows, opt.pitch * opt.columns / cols, opt.spacing * opt.rows / rows
 
 
 def reference(opt):
@@ -68,10 +58,10 @@ def reference(opt):
 
 
 def current(mod):
-    node = r._node(mod.node_group, "GeometryNodeKnitGeometry")
-    values = tuple(r._input(mod, node, k) for k in ("Columns", "Rows", *r.KNIT_SOCKETS.values()))
+    node = r._node(mod.node_group, "GeometryNodeWeaveGeometry")
+    values = tuple(r._input(mod, node, k) for k in ("Columns", "Rows", *r.WEAVE_SOCKETS.values()))
     if any(v is None or v <= 0 for v in values):
-        raise ValueError("请检查布片的针织输入")
+        raise ValueError("请检查布片的机织输入")
     return values
 
 
@@ -80,33 +70,23 @@ def matches(a, b):
 
 
 def set_grid(mod, values):
-    cols = values[0]
-    knit = r._node(mod.node_group, "GeometryNodeKnitGeometry")
+    longest = max(values[:2])
+    weave = r._node(mod.node_group, "GeometryNodeWeaveGeometry")
     yarn = r._node(mod.node_group, "GeometryNodeYarnGeometry")
-    segments = r._input(mod, knit, "Segments")
-    if not segments or segments * cols > 16384:
+    segments = r._input(mod, weave, "Segments")
+    if not segments or segments * longest > 16384:
         raise ValueError("纱线采样数超出范围")
-    for key, value in zip(("Columns", "Rows", *r.KNIT_SOCKETS.values()), values):
-        r.assign(mod, knit, key, value)
-    r.assign(mod, yarn, "Segments", segments * cols)
-    opt = mod.id_data.knit_daily
-    if opt.columns:
-        high = matches(values, grid(opt, 'HIGH')) and not matches(values, reference(opt))
-        bend = HIGH_LOBE if values[1] > opt.rows else 1.065
-        lobe = opt.original_lobe * (bend if high else 1.)
-        if not .85 <= lobe <= 1.15:
-            raise ValueError("线圈侧弯超出范围，请检查原始布片")
-        r.assign(mod, knit, LOBE_SOCKET, lobe)
-    if not matches(current(mod), values) or r._input(mod, yarn, "Segments") != segments * cols:
+    for key, value in zip(("Columns", "Rows", *r.WEAVE_SOCKETS.values()), values):
+        r.assign(mod, weave, key, value)
+    r.assign(mod, yarn, "Segments", segments * longest)
+    if not matches(current(mod), values) or r._input(mod, yarn, "Segments") != segments * longest:
         raise ValueError("密度超出了此布片的节点范围")
 
 
 def read(obj):
-    mod, opt = r.field.modifier(obj), obj.knit_daily
+    mod, opt = r.field.modifier(obj), obj.weave_daily
     data, live = r.read_recipe(mod), current(mod)
     if not opt.columns or not matches(live, grid(opt, opt.applied)):
-        knit = r._node(mod.node_group, "GeometryNodeKnitGeometry")
-        opt.original_lobe = r._input(mod, knit, LOBE_SOCKET)
         opt.columns, opt.rows, opt.pitch, opt.spacing = live
         opt.applied = "HIGH"
     opt.density = opt.applied
@@ -116,20 +96,19 @@ def read(obj):
 
 
 def staged(opt, mod):
-    # A v0.8.4 patch at HIGH still contains the original layout until explicit Apply.
     live = current(mod)
-    if not opt.columns or not (matches(live, grid(opt, opt.applied)) or matches(live, reference(opt))):
+    if not opt.columns or not matches(live, grid(opt, opt.applied)):
         raise ValueError("布片尺寸已变更，请先读取布片")
     data = r.read_recipe(mod)
     changes = dict(color=list(opt.color), dye=opt.dye, rough=opt.rough, deluster=opt.deluster)
     layout = grid(opt, opt.density)
-    if matches(layout, reference(opt)):
-        raise ValueError("布片针数太少，请扩大布片或选用原始密度")
+    if opt.density != 'HIGH' and matches(layout, reference(opt)):
+        raise ValueError("经纬纱数量太少，请扩大布片或选用原始密度")
     return r.checked(dict(data, **changes)), layout, any(changes[k] != data[k] for k in LOOK)
 
 
-class OBJECT_OT_knit_daily(Operator):
-    bl_idname = 'object.knit_daily'
+class OBJECT_OT_weave_daily(Operator):
+    bl_idname = 'object.weave_daily'
     bl_label = "日常制作"
     bl_options = {'UNDO'}
 
@@ -158,7 +137,7 @@ class OBJECT_OT_knit_daily(Operator):
 
     def execute(self, context):
         obj = context.object
-        opt, mod = obj.knit_daily, r.field.modifier(obj)
+        opt, mod = obj.weave_daily, r.field.modifier(obj)
         try:
             if not mod or r.REFINE not in mod.node_group.interface.items_tree:
                 raise ValueError("请先启用布片控制")
@@ -169,14 +148,14 @@ class OBJECT_OT_knit_daily(Operator):
                 if data is None:
                     doc = bpy.data.texts[self.key]
                     data = r.load_recipe(doc)
-                    opt.density = doc.get("knit_density", opt.density)
+                    opt.density = doc.get("weave_density", opt.density)
                 for key in LOOK:
                     setattr(opt, key, data[key])
             else:
                 data, layout, changed = staged(opt, mod)
                 if self.action == 'SAVE':
                     doc = r.save_recipe(self.key, dict(data, pitch=layout[2], spacing=layout[3]))
-                    doc["knit_density"] = opt.density
+                    doc["weave_density"] = opt.density
                     self.report({'INFO'}, doc.name)
                 else:
                     density = layout if not matches(current(mod), layout) else None
@@ -201,13 +180,13 @@ class OBJECT_OT_knit_daily(Operator):
 
 
 def button(row, title, action, key=None, **args):
-    op = row.operator("object.knit_daily", text=title, **args)
+    op = row.operator("object.weave_daily", text=title, **args)
     op.action = action
     if key is not None:
         op.key = key
 
 
-class VIEW3D_MT_knit_daily(Menu):
+class VIEW3D_MT_weave_daily(Menu):
     bl_label = "我的预设"
 
     def draw(self, context):
@@ -221,7 +200,7 @@ class VIEW3D_MT_knit_daily(Menu):
 def draw(layout, mod):
     if r.REFINE not in mod.node_group.interface.items_tree:
         return
-    opt = mod.id_data.knit_daily
+    opt = mod.id_data.weave_daily
     if not opt.columns:
         button(layout, "读取当前布片的外观与密度", 'READ', icon='EYEDROPPER')
         return
@@ -229,7 +208,7 @@ def draw(layout, mod):
     row = box.row(align=True)
     for label in r.BUILTINS:
         button(row, label, 'LOAD', label)
-    row.menu("VIEW3D_MT_knit_daily", text="", icon='PRESET')
+    row.menu("VIEW3D_MT_weave_daily", text="", icon='PRESET')
     button(row, "", 'SAVE', icon='ADD')
     row = box.row()
     row.label(text="染色")
@@ -240,17 +219,15 @@ def draw(layout, mod):
     box.separator(factor=.5)
     cols, rows, _, _ = grid(opt, opt.density)
     row = box.row()
-    row.label(text="编织密度")
-    row.label(text=f"{cols} 列 × {rows} 行")
+    row.label(text="机织密度")
+    row.label(text=f"经 {cols} 根 × 纬 {rows} 根")
     box.row(align=True).prop(opt, "density", expand=True)
     try:
         live = current(mod)
     except ValueError:
         live = None
     if live is None:
-        box.label(text="请检查针织输入", icon='ERROR')
-    elif matches(live, reference(opt)):
-        box.label(text=f"待应用    ·    原始 {opt.columns} 列 × {opt.rows} 行", icon='INFO')
+        box.label(text="请检查机织输入", icon='ERROR')
     elif opt.density != opt.applied or opt.edited:
         box.label(text=f"待应用    ·    当前为{LABELS[opt.applied]}密度", icon='INFO')
     row = box.row(align=True)
@@ -259,4 +236,4 @@ def draw(layout, mod):
     button(row, "重读布片", 'READ', icon='FILE_REFRESH')
 
 
-classes = (KnitDailyOptions, OBJECT_OT_knit_daily, VIEW3D_MT_knit_daily)
+classes = (WeaveDailyOptions, OBJECT_OT_weave_daily, VIEW3D_MT_weave_daily)

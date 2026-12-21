@@ -8,8 +8,8 @@ import json
 import math
 
 import bpy
-from . import knit_field as field
-from .knit_studio import _node, _input, bindings
+from . import weave_field as field
+from .weave_studio import _node, _input, bindings
 
 REFINE = "引导点拟合"
 SHELL = "仅显示袜壳"
@@ -18,11 +18,11 @@ VIEWS = ("SHELL", "YARN", "FULL")
 LAYERS = {
     "fiber": ("color", "dye", "rough", "ior", "deluster", "diameter", "core"),
     "yarn": ("wraps", "gap", "spread", "reverse", "preserve"),
-    "knit": ("pitch", "spacing"),
+    "weave": ("pitch", "spacing"),
 }
 DEFAULT = dict(color=[.14, .135, .155], dye=1., rough=.17, ior=1.5, deluster=0.,
                diameter=16.31, core=48.56, gap=1.4, wraps=1200., spread=1.06,
-               reverse=True, preserve=True, pitch=750., spacing=570.)
+               reverse=True, preserve=True, pitch=365., spacing=365.)
 BUILTINS = {
     "黑丝": DEFAULT,
     "白丝": dict(DEFAULT, color=[.992]*3, deluster=.25),
@@ -31,7 +31,7 @@ BUILTINS = {
 YARN_SOCKETS = {"diameter": "Diameter (µm)", "core": "Core Diameter (µm)", "gap": "Gap (µm)",
                 "wraps": "Wraps per Meter", "spread": "Bundle Spread", "reverse": "Reverse Wrap",
                 "preserve": "Preserve Core Volume"}
-KNIT_SOCKETS = {"pitch": "Stitch Pitch (µm)", "spacing": "Course Spacing (µm)"}
+WEAVE_SOCKETS = {"pitch": "Warp Spacing (µm)", "spacing": "Weft Spacing (µm)"}
 FIBER_SOCKETS = {"color": "Dye Color", "dye": "Dye Strength", "rough": "Roughness",
                  "ior": "IOR", "deluster": "Deluster"}
 PREFIX = "Stocking Studio · "
@@ -97,18 +97,18 @@ def units(scene):
 def update_proxy(mod, scene):
     group = mod.node_group
     yarn = _node(group, "GeometryNodeYarnGeometry")
-    knit = _node(group, "GeometryNodeKnitGeometry")
+    weave = _node(group, "GeometryNodeWeaveGeometry")
     dia = _input(mod, yarn, "Core Diameter (µm)") + 2 * (
         _input(mod, yarn, "Diameter (µm)") + _input(mod, yarn, "Gap (µm)"))
     group.nodes["Studio profile"].inputs["Radius"].default_value = .5 * dia / units(scene)
-    group.nodes["Studio sample"].inputs["Count"].default_value = 32 * _input(mod, knit, "Columns") + 1
+    group.nodes["Studio sample"].inputs["Count"].default_value = 16 * max(_input(mod, weave, "Columns"), _input(mod, weave, "Rows")) + 1
     group.nodes["Studio color"].inputs["Material"].default_value = bindings(mod)[1]
 
 
 def add_views(group):
     """Use lazy geometry switches so F12 never traces an editing proxy."""
     link = group.links.new
-    surface = _node(group, 'GeometryNodeKnitSurfaceGeometry')
+    surface = _node(group, 'GeometryNodeWeaveSurfaceGeometry')
     switch = group.nodes.get("Paint or render")
     if not switch or switch.type != 'SWITCH' or not switch.inputs["False"].is_linked:
         raise ValueError("找不到原生画布分支")
@@ -156,13 +156,13 @@ def add_views(group):
 def enable(obj, scene):
     mod = field.modifier(obj)
     if not mod or not obj.is_editable:
-        raise ValueError("请选择可编辑的针织布片")
+        raise ValueError("请选择可编辑的机织布片")
     original = mod.node_group
     if REFINE in original.interface.items_tree:
         return mod
     yarn = _node(original, 'GeometryNodeYarnGeometry')
     if not yarn or yarn.mode != 'SCY':
-        raise ValueError("请选用 Single Cover (7F) 的针织布片")
+        raise ValueError("请选用 Single Cover (7F) 的机织布片")
     saved, group, prepared = values(mod), None, None
     try:
         field.prepare(obj, studio=True)
@@ -211,10 +211,10 @@ def make_material(label, core=False):
 def read_recipe(mod):
     group = mod.node_group
     yarn = _node(group, 'GeometryNodeYarnGeometry')
-    knit = _node(group, 'GeometryNodeKnitGeometry')
+    weave = _node(group, 'GeometryNodeWeaveGeometry')
     _, outer, core = bindings(mod)
     fiber = filament(outer)
-    data = {k: _input(mod, knit, s) for k, s in KNIT_SOCKETS.items()}
+    data = {k: _input(mod, weave, s) for k, s in WEAVE_SOCKETS.items()}
     data.update({k: _input(mod, yarn, s) for k, s in YARN_SOCKETS.items()})
     data.update({k: _input(mod, fiber, s) for k, s in FIBER_SOCKETS.items()})
     if _input(mod, yarn, "Use Material Diameter"):
@@ -279,12 +279,12 @@ def assign(mod, node, key, value):
 
 def configure(mod, data, scope):
     group = mod.node_group
-    knit = _node(group, 'GeometryNodeKnitGeometry')
+    weave = _node(group, 'GeometryNodeWeaveGeometry')
     yarn = _node(group, 'GeometryNodeYarnGeometry')
     requested = layer(checked(data), scope)
-    for k, socket in KNIT_SOCKETS.items():
+    for k, socket in WEAVE_SOCKETS.items():
         if k in requested:
-            assign(mod, knit, socket, data[k])
+            assign(mod, weave, socket, data[k])
     for k, socket in YARN_SOCKETS.items():
         if k in requested:
             assign(mod, yarn, socket, data[k])
@@ -353,15 +353,15 @@ def rebuild(context, objects, data=None, scope='all', *, density=None):
             allocated.append((bpy.data.node_groups, group))
             install(mod, group, saved)
             if density is not None:
-                from .knit_daily import set_grid
+                from .weave_daily import set_grid
                 set_grid(mod, density)
             if data is not None:
-                if scope in ('all', 'knit'):
+                if scope in ('all', 'weave'):
                     old_recipe = read_recipe(mod)
-                    if any(abs(old_recipe[k] - data[k]) > .001 for k in KNIT_SOCKETS):
-                        if obj.get("knit_window"):
-                            raise ValueError("此投影开口按原针距和行距设置，请只应用单丝或纱线层")
-                        from .knit_bind import refit
+                    if any(abs(old_recipe[k] - data[k]) > .001 for k in WEAVE_SOCKETS):
+                        if obj.get("weave_window"):
+                            raise ValueError("此投影开口按原经纱间距和纬纱间距设置，请只应用单丝或纱线层")
+                        from .weave_bind import refit
                         grid = refit(context, obj, data)
                         allocated.append((bpy.data.meshes, grid))
                         obj.data = grid

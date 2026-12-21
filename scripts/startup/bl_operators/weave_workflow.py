@@ -2,24 +2,24 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Stocking Studio controls for the native knit, yarn and filament nodes."""
+"""Stocking Studio controls for the native weave, yarn and filament nodes."""
 
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
 from bpy.types import Menu, Operator, Panel, PropertyGroup
 
-from . import knit_paint
+from . import weave_paint
 
 
 def mesh_poll(self, ob):
     return ob.type == 'MESH'
 
 
-class KnitStudioOptions(PropertyGroup):
+class WeaveStudioOptions(PropertyGroup):
     label: StringProperty(name="预设名称", default="我的七丝")
     scope: EnumProperty(name="层", items=(('all', "全部", ""), ('fiber', "单丝", ""),
-                                        ('yarn', "纱线", ""), ('knit', "针织", "")))
+                                        ('yarn', "纱线", ""), ('weave', "机织", "")))
     color: FloatVectorProperty(name="染色", subtype='COLOR', size=3, min=0, max=1, default=(.14, .135, .155))
     dye: FloatProperty(name="浓度", default=1., min=0., soft_max=4.)
     rough: FloatProperty(name="粗糙度", default=.17, min=0, max=1)
@@ -32,8 +32,8 @@ class KnitStudioOptions(PropertyGroup):
     spread: FloatProperty(name="展宽", default=1.06, min=.001)
     reverse: BoolProperty(name="反向包覆", default=True)
     preserve: BoolProperty(name="芯丝等体积缩径", default=True)
-    pitch: FloatProperty(name="针距 (µm)", default=750., min=.1)
-    spacing: FloatProperty(name="行距 (µm)", default=570., min=.1)
+    pitch: FloatProperty(name="经纱间距 (µm)", default=365., min=.1)
+    spacing: FloatProperty(name="纬纱间距 (µm)", default=365., min=.1)
     body: PointerProperty(name="皮肤", type=bpy.types.Object, poll=mesh_poll)
     shell: PointerProperty(name="定位网格", type=bpy.types.Object, poll=mesh_poll)
     region: EnumProperty(name="定位", items=(('UV', "袜壳 UV 中心", "根据 UV 中心和局部织向定位"),
@@ -43,36 +43,36 @@ class KnitStudioOptions(PropertyGroup):
                                           ('CURSOR', "3D 游标", "以离游标最近的皮肤位置为中心")))
     uv: StringProperty(name="UV 图", description="留空使用当前活动 UV")
     group: StringProperty(name="顶点组")
-    prefix: StringProperty(name="组名前缀", default="Knit.")
-    columns: IntProperty(name="列数", default=8, min=2, max=32)
-    rows: IntProperty(name="行数", default=6, min=2, max=32)
+    prefix: StringProperty(name="组名前缀", default="Weave.")
+    columns: IntProperty(name="经纱根数", default=16, min=2, max=32)
+    rows: IntProperty(name="纬纱根数", default=10, min=2, max=32)
     offset: FloatProperty(name="离肤距离 (µm)", default=280., min=0.)
     limit: FloatProperty(name="初始拉伸 %", default=15., min=0, max=30)
 
 
 def register():
-    bpy.types.Scene.knit_studio = PointerProperty(type=KnitStudioOptions)
+    bpy.types.Scene.weave_studio = PointerProperty(type=WeaveStudioOptions)
 
 
 def unregister():
-    del bpy.types.Scene.knit_studio
+    del bpy.types.Scene.weave_studio
 
 
 def parameters(options):
-    from . import knit_recipe as r
+    from . import weave_recipe as r
     data = {key: getattr(options, key) for key in r.DEFAULT}
     data['color'] = list(data['color'])
     return r.checked(data)
 
 
 def fill(options, data, scope='all'):
-    from . import knit_recipe as r
+    from . import weave_recipe as r
     for key, value in r.layer(r.checked(data), scope).items():
         setattr(options, key, value)
 
 
 def selected(context):
-    from . import knit_field as field
+    from . import weave_field as field
     objects = [o for o in context.selected_objects if field.modifier(o)]
     if not objects:
         raise ValueError("请先选择要处理的布片")
@@ -80,7 +80,7 @@ def selected(context):
 
 
 def auto_bind(context, opt):
-    from . import knit_bind
+    from . import weave_bind
     obj = opt.shell
     if opt.body is None or opt.body.name not in context.scene.objects:
         raise ValueError("请指定当前场景中的皮肤网格")
@@ -100,11 +100,11 @@ def auto_bind(context, opt):
         regions = [(obj, group) for group in obj.vertex_groups if group.name.startswith(opt.prefix)]
     else:
         regions = [(obj, None)]
-    patches = knit_bind.bind(context, opt.body, regions, parameters(opt), opt.columns, opt.rows,
+    patches = weave_bind.bind(context, opt.body, regions, parameters(opt), opt.columns, opt.rows,
                              opt.offset, opt.limit, opt.uv, opt.region == 'CURSOR')
-    from . import knit_daily
+    from . import weave_daily
     for patch in patches:
-        knit_daily.read(patch)
+        weave_daily.read(patch)
     for item in context.selected_objects:
         item.select_set(False)
     for item in patches:
@@ -113,9 +113,9 @@ def auto_bind(context, opt):
     return patches
 
 
-class OBJECT_OT_knit_workflow(Operator):
-    bl_idname = 'object.knit_workflow'
-    bl_label = "针织制作"
+class OBJECT_OT_weave_workflow(Operator):
+    bl_idname = 'object.weave_workflow'
+    bl_label = "机织制作"
     bl_options = {'UNDO'}
 
     action: EnumProperty(items=tuple((key, label, "") for key, label in (
@@ -142,8 +142,8 @@ class OBJECT_OT_knit_workflow(Operator):
         return context.mode == 'OBJECT'
 
     def execute(self, context):
-        from . import knit_field as field, knit_recipe as r
-        opt = context.scene.knit_studio
+        from . import weave_field as field, weave_recipe as r
+        opt = context.scene.weave_studio
         obj = context.object
         mod = field.modifier(obj)
         act = self.action
@@ -163,20 +163,20 @@ class OBJECT_OT_knit_workflow(Operator):
                 targets = [obj] if act == 'APPLY' else selected(context)
                 count = r.rebuild(context, targets, None if act == 'REBUILD' else parameters(opt), opt.scope)
                 if act != 'REBUILD':
-                    from . import knit_daily
+                    from . import weave_daily
                     for target in targets:
-                        if target.knit_daily.columns:
-                            knit_daily.read(target)
+                        if target.weave_daily.columns:
+                            weave_daily.read(target)
                 self.report({'INFO'}, f"已检查 {count} 个布片的完整单丝")
             elif mod is None or not obj.is_editable:
-                raise ValueError("请选择可编辑的针织布片")
+                raise ValueError("请选择可编辑的机织布片")
             elif act == 'CAPTURE':
                 fill(opt, r.read_recipe(mod))
             elif act == 'ENABLE':
                 r.enable(obj, context.scene)
                 fill(opt, r.read_recipe(mod))
-                from . import knit_daily
-                knit_daily.read(obj)
+                from . import weave_daily
+                weave_daily.read(obj)
             elif act == 'VIEW':
                 r.set_view(mod, self.key)
             elif act == 'RESET':
@@ -189,12 +189,12 @@ class OBJECT_OT_knit_workflow(Operator):
 
 
 def button(layout, label, action, key="", **kwargs):
-    op = layout.operator("object.knit_workflow", text=label, **kwargs)
+    op = layout.operator("object.weave_workflow", text=label, **kwargs)
     op.action, op.key = action, key
 
 
 def draw_views(layout, mod):
-    from . import knit_recipe as r
+    from . import weave_recipe as r
     if r.REFINE not in mod.node_group.interface.items_tree:
         button(layout, "启用预览和拟合", "ENABLE", icon='MODIFIER')
         return
@@ -204,11 +204,11 @@ def draw_views(layout, mod):
         button(row, label, "VIEW", k, depress=k == mode)
 
 
-class VIEW3D_MT_knit_recipes(Menu):
+class VIEW3D_MT_weave_recipes(Menu):
     bl_label = "载入预设"
 
     def draw(self, context):
-        from . import knit_recipe as r
+        from . import weave_recipe as r
         for key in r.BUILTINS:
             button(self.layout, key, 'LOAD', key, icon='MATERIAL')
         self.layout.separator()
@@ -217,10 +217,10 @@ class VIEW3D_MT_knit_recipes(Menu):
                 button(self.layout, doc.name[len(r.PREFIX):], 'LOAD', doc.name, icon='TEXT')
 
 
-class KnitPanel:
+class WeavePanel:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'Knit'
+    bl_category = 'Weave'
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -228,20 +228,20 @@ class KnitPanel:
         return context.mode == 'OBJECT' and context.object is not None and context.object.type == 'MESH'
 
 
-class VIEW3D_PT_knit_recipes(KnitPanel, Panel):
-    bl_label = "高级 · 单丝 / 纱线 / 针织"
+class VIEW3D_PT_weave_recipes(WeavePanel, Panel):
+    bl_label = "高级 · 单丝 / 纱线 / 机织"
 
     def draw(self, context):
-        from . import knit_recipe as r
-        opt = context.scene.knit_studio
+        from . import weave_recipe as r
+        opt = context.scene.weave_studio
         layout = self.layout
         layout.prop(opt, "scope", expand=True)
         row = layout.row(align=True)
-        row.menu("VIEW3D_MT_knit_recipes", text="载入预设")
+        row.menu("VIEW3D_MT_weave_recipes", text="载入预设")
         sub = row.row(align=True)
-        sub.enabled = knit_paint.supported(context)
+        sub.enabled = weave_paint.supported(context)
         button(sub, "读取布片", "CAPTURE")
-        for (scope, keys), title in zip(r.LAYERS.items(), ("单丝与染色", "七丝单包覆", "平针组织")):
+        for (scope, keys), title in zip(r.LAYERS.items(), ("单丝与染色", "七丝单包覆", "平纹机织")):
             if opt.scope in ('all', scope):
                 box = layout.box().column(align=True)
                 box.label(text=title)
@@ -251,16 +251,16 @@ class VIEW3D_PT_knit_recipes(KnitPanel, Panel):
         row.prop(opt, "label", text="")
         button(row, "保存预设", "SAVE")
         col = layout.column(align=True)
-        col.enabled = knit_paint.supported(context)
+        col.enabled = weave_paint.supported(context)
         button(col, "应用所选层到当前布片", "APPLY", icon='CHECKMARK')
         button(col, "应用所选层到选中布片", "MULTI")
 
 
-class VIEW3D_PT_knit_bind(KnitPanel, Panel):
+class VIEW3D_PT_weave_bind(WeavePanel, Panel):
     bl_label = "角色绑定与分区"
 
     def draw(self, context):
-        opt = context.scene.knit_studio
+        opt = context.scene.weave_studio
         layout = self.layout
         layout.prop(opt, 'body')
         layout.prop(opt, 'region')
@@ -284,15 +284,15 @@ class VIEW3D_PT_knit_bind(KnitPanel, Panel):
         layout.label(text="原网格保留，请检查重叠区域")
 
 
-class VIEW3D_PT_knit_batch(KnitPanel, Panel):
+class VIEW3D_PT_weave_batch(WeavePanel, Panel):
     bl_label = "绘制图与批量重建"
 
     def draw(self, context):
-        from . import knit_field as f
+        from . import weave_field as f
         layout = self.layout
         mod = f.modifier(context.object)
         if mod and f.MAP in mod.node_group.interface.items_tree:
-            from . import knit_recipe as r
+            from . import weave_recipe as r
             if r.REFINE in mod.node_group.interface.items_tree:
                 layout.prop(f.control(mod, r.REFINE), "value", text="拟合绘制方向的伸长")
             for label, data in zip(("皮肤", "纱线", "芯丝"), r.bindings(mod)):
@@ -304,5 +304,5 @@ class VIEW3D_PT_knit_batch(KnitPanel, Panel):
         layout.label(text="确认笔触后绘制图随工程保存")
 
 
-classes = (KnitStudioOptions, OBJECT_OT_knit_workflow, VIEW3D_MT_knit_recipes,
-           VIEW3D_PT_knit_recipes, VIEW3D_PT_knit_bind, VIEW3D_PT_knit_batch)
+classes = (WeaveStudioOptions, OBJECT_OT_weave_workflow, VIEW3D_MT_weave_recipes,
+           VIEW3D_PT_weave_recipes, VIEW3D_PT_weave_bind, VIEW3D_PT_weave_batch)

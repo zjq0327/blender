@@ -22,10 +22,10 @@ _modules = [
     "copy_global_transform",
     "file",
     "geometry_nodes",
-    "knit_paint",
-    "knit_studio",
-    "knit_workflow",
-    "knit_daily",
+    "weave_paint",
+    "weave_studio",
+    "weave_workflow",
+    "weave_daily",
     "grease_pencil",
     "image",
     "image_as_planes",
@@ -67,9 +67,9 @@ def register():
     from . import (
         bone_selection_sets,
         copy_global_transform,
-        knit_paint,
-        knit_workflow,
-        knit_daily,
+        weave_paint,
+        weave_workflow,
+        weave_daily,
     )
 
     for mod in _modules_loaded:
@@ -77,9 +77,9 @@ def register():
             register_class(cls)
 
     bone_selection_sets.register()
-    knit_paint.register()
-    knit_workflow.register()
-    knit_daily.register()
+    weave_paint.register()
+    weave_workflow.register()
+    weave_daily.register()
     copy_global_transform.register()
 
 
@@ -88,15 +88,15 @@ def unregister():
     from . import (
         bone_selection_sets,
         copy_global_transform,
-        knit_paint,
-        knit_workflow,
-        knit_daily,
+        weave_paint,
+        weave_workflow,
+        weave_daily,
     )
 
     bone_selection_sets.unregister()
-    knit_paint.unregister()
-    knit_daily.unregister()
-    knit_workflow.unregister()
+    weave_paint.unregister()
+    weave_daily.unregister()
+    weave_workflow.unregister()
     copy_global_transform.unregister()
 
     for mod in reversed(_modules_loaded):

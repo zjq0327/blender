@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""3D paint controls for Knit Surface Geometry. Load NumPy/GPU only when required."""
+"""3D paint controls for Weave Surface Geometry. Load NumPy/GPU only when required."""
 
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty
@@ -14,25 +14,25 @@ MODES = (('STRENGTH', "画强度", "Paint the fraction of global stretch"),
 
 
 def register():
-    WindowManager.knit_radius = IntProperty(name="半径 (px)", default=44, min=3, max=350)
-    WindowManager.knit_strength = FloatProperty(name="强度", default=.5, min=0., max=1., subtype='FACTOR')
+    WindowManager.weave_radius = IntProperty(name="半径 (px)", default=44, min=3, max=350)
+    WindowManager.weave_strength = FloatProperty(name="强度", default=.5, min=0., max=1., subtype='FACTOR')
 
 
 def unregister():
-    del WindowManager.knit_radius
-    del WindowManager.knit_strength
+    del WindowManager.weave_radius
+    del WindowManager.weave_strength
 
 
 def supported(context):
     ob = context.object
     return (context.mode == 'OBJECT' and ob and ob.type == 'MESH' and
             any(mod.type == 'NODES' and mod.node_group and
-                any(node.bl_idname == 'GeometryNodeKnitSurfaceGeometry' for node in mod.node_group.nodes)
+                any(node.bl_idname == 'GeometryNodeWeaveSurfaceGeometry' for node in mod.node_group.nodes)
                 for mod in ob.modifiers))
 
 
-class OBJECT_OT_knit_prepare(Operator):
-    bl_idname = "object.knit_prepare"
+class OBJECT_OT_weave_prepare(Operator):
+    bl_idname = "object.weave_prepare"
     bl_label = "启用拉伸绘制"
     bl_options = {'UNDO'}
 
@@ -41,7 +41,7 @@ class OBJECT_OT_knit_prepare(Operator):
         return bool(supported(context))
 
     def execute(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         try:
             field.prepare(context.object, studio=True)
         except (ValueError, RuntimeError, KeyError) as ex:
@@ -50,8 +50,8 @@ class OBJECT_OT_knit_prepare(Operator):
         return {'FINISHED'}
 
 
-class OBJECT_OT_knit_paint(Operator):
-    bl_idname = "object.knit_paint"
+class OBJECT_OT_weave_paint(Operator):
+    bl_idname = "object.weave_paint"
     bl_label = "绘制拉伸"
     bl_options = {'UNDO', 'BLOCKING'}
 
@@ -62,7 +62,7 @@ class OBJECT_OT_knit_paint(Operator):
         return bool(context.area and context.area.type == 'VIEW_3D' and supported(context))
 
     def update_view(self):
-        from . import knit_field as field
+        from . import weave_field as field
         region = self.region
         mat = self.area.spaces.active.region_3d.perspective_matrix
         key = (tuple(tuple(r) for r in mat), region.width, region.height)
@@ -73,11 +73,11 @@ class OBJECT_OT_knit_paint(Operator):
             self.preview = None
 
     def invoke(self, context, event):
-        from . import knit_field as field
+        from . import weave_field as field
         self.obj = context.object
         mod = field.modifier(self.obj)
         if field.PREVIEW not in mod.node_group.interface.items_tree:
-            self.report({'ERROR'}, "Enable Knit painting first")
+            self.report({'ERROR'}, "Enable Weave painting first")
             return {'CANCELLED'}
         self.area = context.area
         self.region = next(r for r in self.area.regions if r.type == 'WINDOW')
@@ -107,7 +107,7 @@ class OBJECT_OT_knit_paint(Operator):
     def status(self):
         label = next(label for key, label, _ in MODES if self.mode == key)
         self.area.header_text_set(
-            f"{label}   {self.wm.knit_radius}px   强度 {self.wm.knit_strength:.2f}    "
+            f"{label}   {self.wm.weave_radius}px   强度 {self.wm.weave_strength:.2f}    "
             "1 强度   2 方向   3 擦方向   R 全部恢复横向   [ ] 半径   Shift 滚轮 强度   "
             "Ctrl Z 撤销   Ctrl Shift Z 重做   Enter 确认   Esc 取消")
         self.area.tag_redraw()
@@ -157,7 +157,7 @@ class OBJECT_OT_knit_paint(Operator):
             self.preview = batch_for_shader(shader, 'LINES', {"pos": lines}) if len(lines) else None
             self.preview_revision = p.revision
         angle = np.linspace(0, 2*np.pi, 81)
-        circle = self.pos + self.wm.knit_radius*np.column_stack((np.cos(angle), np.sin(angle)))
+        circle = self.pos + self.wm.weave_radius*np.column_stack((np.cos(angle), np.sin(angle)))
         ring = batch_for_shader(shader, 'LINE_STRIP', {"pos": circle.astype('f')})
         old = gpu.state.line_width_get()
         try:
@@ -172,7 +172,7 @@ class OBJECT_OT_knit_paint(Operator):
             gpu.state.line_width_set(old)
 
     def cancel(self, context):
-        from . import knit_field as field
+        from . import weave_field as field
         for handle in self.handlers:
             SpaceView3D.draw_handler_remove(handle, 'WINDOW')
         self.handlers.clear()
@@ -182,7 +182,7 @@ class OBJECT_OT_knit_paint(Operator):
         field.canvas(self.obj, False, context)
 
     def modal(self, context, event):
-        from . import knit_field as field
+        from . import weave_field as field
         try:
             if (event.type == 'ESC' or context.object != self.obj or
                     context.scene.frame_current != self.frame or context.area != self.area):
@@ -194,13 +194,13 @@ class OBJECT_OT_knit_paint(Operator):
             if event.type in {'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
                 p.end()
                 if not (p.pixels == self.original).all():
-                    from .knit_recipe import commit_paint
+                    from .weave_recipe import commit_paint
                     commit_paint(context, self.obj, p.pixels)
                 self.cancel(context)
                 return {'FINISHED'}
             if event.type == 'LEFTMOUSE':
                 if event.value == 'PRESS' and 0 <= self.pos[0] < self.region.width and 0 <= self.pos[1] < self.region.height:
-                    p.begin(self.view, self.pos, self.mode, self.wm.knit_radius, self.wm.knit_strength)
+                    p.begin(self.view, self.pos, self.mode, self.wm.weave_radius, self.wm.weave_strength)
                 elif event.value == 'RELEASE':
                     p.move(self.pos)
                     p.end()
@@ -221,9 +221,9 @@ class OBJECT_OT_knit_paint(Operator):
                 elif event.type == 'Z' and event.ctrl:
                     p.undo(event.shift)
                 elif event.type in {'LEFT_BRACKET', 'RIGHT_BRACKET'}:
-                    self.wm.knit_radius += 4 if event.type == 'RIGHT_BRACKET' else -4
+                    self.wm.weave_radius += 4 if event.type == 'RIGHT_BRACKET' else -4
                 elif event.type in {'WHEELUPMOUSE', 'WHEELDOWNMOUSE'} and event.shift:
-                    self.wm.knit_strength += .05 if event.type == 'WHEELUPMOUSE' else -.05
+                    self.wm.weave_strength += .05 if event.type == 'WHEELUPMOUSE' else -.05
             self.status()
             return {'RUNNING_MODAL'}
         except Exception as ex:
@@ -232,4 +232,4 @@ class OBJECT_OT_knit_paint(Operator):
             return {'CANCELLED'}
 
 
-classes = (OBJECT_OT_knit_prepare, OBJECT_OT_knit_paint)
+classes = (OBJECT_OT_weave_prepare, OBJECT_OT_weave_paint)

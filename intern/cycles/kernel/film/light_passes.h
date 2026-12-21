@@ -654,8 +654,8 @@ ccl_device_inline void film_write_yarn_background(KernelGlobals kg,
      * far side by external reflections alone. Do not count that as entering a fiber. */
     if (path.count != 0) {
       const int pass = INTEGRATOR_STATE(state, path, transmission_bounce) > 0 ?
-                           film.pass_knit_through :
-                           film.pass_knit_redirect;
+                           film.pass_weave_through :
+                           film.pass_weave_redirect;
       if (pass != PASS_UNUSED) {
         film_write_pass_float4(buffer + pass, color);
       }
@@ -663,8 +663,8 @@ ccl_device_inline void film_write_yarn_background(KernelGlobals kg,
     const Transform &cam = kernel_data.cam.cameratoworld;
     const float3 axis = normalize(make_float3(cam.x.z, cam.y.z, cam.z.z));
     /* Half angle of 2.5 degrees around the undeviated orthographic camera ray. */
-    const int cone = dot(direction, axis) >= 0.99904822158f ? film.pass_knit_direct :
-                                                            film.pass_knit_diffuse;
+    const int cone = dot(direction, axis) >= 0.99904822158f ? film.pass_weave_direct :
+                                                            film.pass_weave_diffuse;
     if (cone != PASS_UNUSED) {
       film_write_pass_float4(buffer + cone, color);
     }

@@ -180,8 +180,8 @@ struct YarnDependencies {
       return;
     }
     tree.ensure_topology_cache();
-    /* Knit guides, like yarn diameters, are specified in micrometers. */
-    for (const bNode *node : tree.nodes_by_type("GeometryNodeKnitGeometry"_ustr)) {
+    /* Weave guides, like yarn diameters, are specified in micrometers. */
+    for (const bNode *node : tree.nodes_by_type("GeometryNodeWeaveGeometry"_ustr)) {
       if (!node->is_muted()) {
         scene_units = true;
         break;

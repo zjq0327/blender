@@ -9,7 +9,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import knit_field as f, knit_recipe as r
+from . import weave_field as f, weave_recipe as r
 
 
 def normal(v):
@@ -86,12 +86,12 @@ class Skin:
         u = normal(u - np.dot(u, n)*n)
         v = normal(np.cross(n, u))
         if axes is not None and np.dot(v, axes[1]) < 0:
-            # A reversed U axis leaves the knit direction unchanged modulo 180°.
+            # A reversed U axis leaves the weave direction unchanged modulo 180°.
             u, v = -u, -v
         basis = np.column_stack((u, v, n))
         origin = np.asarray(hit) + n * (self.offset / self.unit)
         width = columns * data['pitch'] * 1.3
-        height = (rows - 1 + 580/380) * data['spacing']
+        height = rows * data['spacing']
         w, h = 2*columns+1, 2*rows+1
         st = np.stack(np.meshgrid(np.linspace(0, 1, w), np.linspace(0, 1, h)), -1).reshape(-1, 2)
         ids, weights = [], []
@@ -122,10 +122,10 @@ class Skin:
         grid.update()
         grid.uv_layers.new(name="UVMap").uv.foreach_set("vector", np.ascontiguousarray(st[faces], 'f').ravel())
         for key, item in zip("abc", ids.T):
-            grid.attributes.new("knit_skin_"+key, 'INT', 'POINT').data.foreach_set(
+            grid.attributes.new("weave_skin_"+key, 'INT', 'POINT').data.foreach_set(
                 "value", np.ascontiguousarray(item, 'i'))
         for key, item in (("weights", weights), ("normal", normals)):
-            grid.attributes.new("knit_skin_"+key, 'FLOAT_VECTOR', 'POINT').data.foreach_set(
+            grid.attributes.new("weave_skin_"+key, 'FLOAT_VECTOR', 'POINT').data.foreach_set(
                 "vector", np.ascontiguousarray(item, 'f').ravel())
         transform = Matrix(basis.tolist()).to_4x4()
         transform.translation = Vector(origin)
@@ -133,23 +133,23 @@ class Skin:
 
 
 def refit(context, obj, data):
-    """Regenerate a patch at the new physical stitch size in the original object frame."""
-    if context.scene.frame_current != obj.get("knit_ref_frame", context.scene.frame_start):
-        raise ValueError("请切换到绑定参考帧后再改针距或行距")
+    """Regenerate a patch at the new yarn spacing in the original object frame."""
+    if context.scene.frame_current != obj.get("weave_ref_frame", context.scene.frame_start):
+        raise ValueError("请切换到绑定参考帧后再改经纱间距或纬纱间距")
     mod = f.modifier(obj)
     tree = mod.node_group
-    knit = r._node(tree, "GeometryNodeKnitGeometry")
-    bind = r._node(tree, "GeometryNodeKnitSkinBinding")
+    weave = r._node(tree, "GeometryNodeWeaveGeometry")
+    bind = r._node(tree, "GeometryNodeWeaveSkinBinding")
     if not bind or not bind.inputs["Span U"].is_linked or not bind.inputs["Span V"].is_linked:
         raise ValueError("请先建立可调尺寸的皮肤分区绑定")
     body = r.bindings(mod)[0]
     point, axes = marker(context, obj, "UVMap", None, False)
     skin = Skin(context, body, bind.inputs["Offset (µm)"].default_value)
-    grid, matrix, stride = skin.grid(obj.name, point, axes, knit.inputs["Columns"].default_value,
-                                     knit.inputs["Rows"].default_value, data)
+    grid, matrix, stride = skin.grid(obj.name, point, axes, weave.inputs["Columns"].default_value,
+                                     weave.inputs["Rows"].default_value, data)
     diff = obj.matrix_world.inverted() @ matrix
     grid.transform(diff)
-    normals = grid.attributes["knit_skin_normal"].data
+    normals = grid.attributes["weave_skin_normal"].data
     vec = f.normalize(f.array(normals, "vector", 3) @ np.array(diff.to_3x3().inverted()))
     normals.foreach_set("vector", np.ascontiguousarray(vec, 'f').ravel())
     for mat in obj.data.materials:
@@ -172,30 +172,30 @@ def build_graph(context, obj, skin, stride, columns, rows, recipe, limit):
     info = r.add(group, "GeometryNodeObjectInfo", "Skin", -1200, -280)
     info.transform_space = 'RELATIVE'
     info.inputs["Object"].default_value = skin.body
-    bind = r.add(group, "GeometryNodeKnitSkinBinding", "Knit Skin Binding", -340, -150)
+    bind = r.add(group, "GeometryNodeWeaveSkinBinding", "Weave Skin Binding", -340, -150)
     bind.inputs["Skin Vertices"].default_value = len(skin.xyz)
     bind.inputs["Grid Stride"].default_value = stride
     bind.inputs["Offset (µm)"].default_value = skin.offset
     link(gi.outputs[0], bind.inputs["Shell"])
     link(info.outputs["Geometry"], bind.inputs["Skin"])
-    knit = r.add(group, "GeometryNodeKnitGeometry", "Knit Geometry", -950, 530)
-    for key, v in (("Columns", columns), ("Rows", rows), ("Segments", 256),
+    weave = r.add(group, "GeometryNodeWeaveGeometry", "Weave Geometry", -950, 530)
+    for key, v in (("Columns", columns), ("Rows", rows), ("Segments", 40),
                    ("Stretch", limit), ("Require Clear Preview", False)):
-        knit.inputs[key].default_value = v
+        weave.inputs[key].default_value = v
     span = r.add(group, "ShaderNodeMath", "Fit width", -620, -130)
     span.operation = 'DIVIDE'
     span.inputs[1].default_value = 1.30
-    link(knit.outputs["Fit U"], span.inputs[0])
+    link(weave.outputs["Fit U"], span.inputs[0])
     link(span.outputs[0], bind.inputs["Span U"])
-    link(knit.outputs["Fit V"], bind.inputs["Span V"])
-    surface = r.add(group, "GeometryNodeKnitSurfaceGeometry", "Knit Surface Geometry", -50, 255)
-    link(knit.outputs["Curve"], surface.inputs["Curve"])
+    link(weave.outputs["Fit V"], bind.inputs["Span V"])
+    surface = r.add(group, "GeometryNodeWeaveSurfaceGeometry", "Weave Surface Geometry", -50, 255)
+    link(weave.outputs["Curve"], surface.inputs["Curve"])
     for key in ("Surface", "Pose"):
         link(bind.outputs[key], surface.inputs[key])
     yarn = r.add(group, "GeometryNodeYarnGeometry", "Yarn Geometry", 220, 240)
     yarn.mode = 'SCY'
     yarn.inputs["Use Material Diameter"].default_value = False
-    yarn.inputs["Segments"].default_value = columns * 256
+    yarn.inputs["Segments"].default_value = max(columns, rows) * 40
     yarn.inputs["Stretch"].default_value = 0.
     for index, key in enumerate(("Material", "Core Material")):
         mat = r.make_material(("Core · " if index else "7F · ")+obj.name, index == 1)
@@ -234,12 +234,12 @@ def bind(context, body, regions, recipe, columns, rows, offset, limit, uv_name="
             objects.append(patch)
             context.scene.collection.objects.link(patch)
             patch.matrix_world = matrix
-            patch["knit_source"] = src
-            patch["knit_region"] = group.name if group else ""
-            patch["knit_ref_frame"] = context.scene.frame_current
-            patch["knit_uv"] = uv_name
-            patch["knit_ref_pitch"] = recipe['pitch']
-            patch["knit_ref_spacing"] = recipe['spacing']
+            patch["weave_source"] = src
+            patch["weave_region"] = group.name if group else ""
+            patch["weave_ref_frame"] = context.scene.frame_current
+            patch["weave_uv"] = uv_name
+            patch["weave_ref_pitch"] = recipe['pitch']
+            patch["weave_ref_spacing"] = recipe['spacing']
             build_graph(context, patch, skin, stride, columns, rows, recipe, limit)
     except Exception:
         groups = [m.node_group for obj in objects for m in obj.modifiers

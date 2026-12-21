@@ -10,7 +10,7 @@
 
 #include "BLI_math_vector.hh"
 
-namespace blender::nodes::knit_deform {
+namespace blender::nodes::weave_deform {
 
 /* Coordinates are lengths in the unrolled material frame. The mask is sampled
  * in material UV, never in the new (possibly wrapped) binding coordinates. */
@@ -58,7 +58,7 @@ struct Frame {
   }
 };
 
-/* One shared displacement per lattice vertex. Adjacent stitches and adjacent courses
+/* One shared displacement per lattice vertex. Both yarn families at each crossing
  * use the same field. On a cylinder the last U column aliases the first. */
 class Sheet {
   struct Edge {
@@ -99,7 +99,7 @@ class Sheet {
   std::vector<Edge> edges_;
   Field solution_;
   double correction_scale_ = 1.0;
-  std::vector<double> shape_;
+
 
   int index(const int x, const int y) const
   {
@@ -151,8 +151,8 @@ class Sheet {
   }
 
   /* Linear extrapolation at free edges reproduces an affine map all the way
-   * to the first and last needle. Periodic ghosts preserve the seam tangent. */
-  double3 value(const int x, const int y) const
+   * to the first and last yarn. Periodic ghosts preserve the seam tangent. */
+  double2 value(const int x, const int y) const
   {
     if (y < 0 || y > ny_) {
       const int b = y < 0 ? 0 : ny_;
@@ -163,7 +163,7 @@ class Sheet {
       return 2.0 * value(b, y) - value(2 * b - x, y);
     }
     const int i = index(periodic_ ? (x + nx_) % nx_ : x, y);
-    return double3(solution_[i].x, solution_[i].y, shape_[i]);
+    return solution_[i];
   }
 
   /* Fair the displacement, not the yarn itself. An abrupt turn in a stroke
@@ -173,7 +173,6 @@ class Sheet {
   void fair()
   {
     Field next(solution_.size());
-    std::vector<double> profile(shape_.size());
     for (int pass = 0; pass < 8; pass++) {
       double peak = 0.0;
       for (int dim = 0; dim < 2; dim++) {
@@ -182,18 +181,16 @@ class Sheet {
         for (int y = 0; y <= ny_; y++) {
           for (int x = 0; x < stride_; x++) {
             const int i = index(x, y);
-            const double3 a = value(x - dx, y - dy);
-            const double3 b = value(x, y);
-            const double3 c = value(x + dx, y + dy);
-            const double3 q = 0.25 * (a + 2.0 * b + c);
-            next[i] = double2(q.x, q.y);
-            profile[i] = q.z;
+            const double2 a = value(x - dx, y - dy);
+            const double2 b = value(x, y);
+            const double2 c = value(x + dx, y + dy);
+            const double2 q = 0.25 * (a + 2.0 * b + c);
+            next[i] = q;
             const double2 delta(c.x - b.x, c.y - b.y);
             peak = std::max(peak, math::length_squared(delta) / (step_[dim] * step_[dim]));
           }
         }
         solution_.swap(next);
-        shape_.swap(profile);
       }
       if (pass >= 2 && peak < 0.35 * 0.35) {
         break;
@@ -201,9 +198,8 @@ class Sheet {
     }
   }
 
-  /* A constrained vertical stroke can force the unpainted end courses into
-   * a narrow strip. Backtrack on the shared solution (including the lobe
-   * correction) rather than clipping individual positions or filament radii.
+  /* A constrained vertical stroke can force the unpainted outer yarns into
+   * a narrow strip. Backtrack on the shared solution rather than clipping individual positions or filament radii.
    * The smallest eigenvalue of sym(grad u) bounds projected contraction in
    * every direction relative to the fitted shell. This guard does not replace
    * the exact downstream contact and bend checks. */
@@ -225,12 +221,11 @@ class Sheet {
       correction_scale_ = max_compression / peak;
       for (size_t i = 0; i < solution_.size(); i++) {
         solution_[i] *= correction_scale_;
-        shape_[i] = 1.0 + (shape_[i] - 1.0) * correction_scale_;
       }
     }
   }
 
-  static double3 cubic(const double3 a, const double3 b, const double3 c, const double3 d,
+  static double2 cubic(const double2 a, const double2 b, const double2 c, const double2 d,
                        const double t)
   {
     /* Uniform cubic B-spline. C2 across every cell and periodic at U=0, so
@@ -246,15 +241,14 @@ class Sheet {
   Sheet(const int columns, const int rows, const double2 size, const double stretch,
         const bool periodic, const bool free_sheet)
       : nx_(std::clamp(6 * columns, 6, 128)),
-        ny_(std::clamp(6 * rows + 3, 6, 128)),
+        ny_(std::clamp(6 * rows, 6, 128)),
         stride_(nx_ + (periodic ? 0 : 1)),
         periodic_(periodic),
         free_(free_sheet),
         size_(size),
         step_(size.x / nx_, size.y / ny_),
         stretch_(stretch),
-        solution_(stride_ * (ny_ + 1), double2(0)),
-        shape_(solution_.size(), 0.0)
+        solution_(stride_ * (ny_ + 1), double2(0))
   {
   }
 
@@ -268,7 +262,7 @@ class Sheet {
     for (int y = 0; y <= ny_; y++) {
       for (int x = 0; x < stride_; x++) {
         const int a = index(x, y);
-        shape_[a] = Target(sample(float2(float(x) / nx_, float(y) / ny_))).column(0).x;
+        const double horizontal = Target(sample(float2(float(x) / nx_, float(y) / ny_))).column(0).x;
         if (!free_ && x < nx_ && y < ny_) {
           const Target center(sample(float2((x + 0.5f) / nx_, (y + 0.5f) / ny_)));
           const double theta = 0.5 * std::atan2(center.axis2.y, center.axis2.x);
@@ -309,8 +303,8 @@ class Sheet {
             strain += 0.5 * change;
           }
           /* In the unpainted part, protect the reference row spacing as
-           * well as the course direction when closing a fitted cylinder. */
-          const double row_weight = (!free_ && k == 1) ? 1.0 + 2.0 * shape_[a] : 1.0;
+           * well as the weft direction when closing a fitted cylinder. */
+          const double row_weight = (!free_ && k == 1) ? 1.0 + 2.0 * horizontal : 1.0;
           const double weight = row_weight * step_[1 - k] / step_[k];
           const double2 d = strain * (weight * step_[k]);
           edges_.push_back({a, b, weight});
@@ -467,7 +461,7 @@ class Sheet {
       }
     }
     if (periodic_) {
-      /* A closed course cannot change its circumference. When only half of
+      /* A closed yarn cannot change its circumference. When only half of
        * it is painted the residual cannot be removed at every sample. Bound
        * the additional displacement gradient in the seam and interior alike,
        * preserving the shared C2 field and the original linear solution. */
@@ -504,12 +498,12 @@ class Sheet {
     return correction_scale_;
   }
 
-  double3 at(const double2 uv) const
+  double2 at(const double2 uv) const
   {
     const double2 grid = uv * double2(nx_, ny_);
     const int x = std::clamp(int(std::floor(grid.x)), 0, nx_ - 1);
     const int y = std::clamp(int(std::floor(grid.y)), 0, ny_ - 1);
-    double3 r[4];
+    double2 r[4];
     for (int i = 0; i < 4; i++) {
       const int j = y + i - 1;
       r[i] = cubic(value(x - 1, j), value(x, j), value(x + 1, j), value(x + 2, j), grid.x - x);
@@ -520,11 +514,11 @@ class Sheet {
   Frame frame(const double2 uv, const double2 fit) const
   {
     constexpr double h = 1.e-5;
-    const double3 x = at(uv + double2(h, 0)) - at(uv - double2(h, 0));
-    const double3 y = at(uv + double2(0, h)) - at(uv - double2(0, h));
+    const double2 x = at(uv + double2(h, 0)) - at(uv - double2(h, 0));
+    const double2 y = at(uv + double2(0, h)) - at(uv - double2(0, h));
     return {double2(fit.x, 0) + double2(x.x, x.y) / (2.0 * h * size_.x),
             double2(0, fit.y) + double2(y.x, y.y) / (2.0 * h * size_.y)};
   }
 };
 
-}  // namespace blender::nodes::knit_deform
+}  // namespace blender::nodes::weave_deform
