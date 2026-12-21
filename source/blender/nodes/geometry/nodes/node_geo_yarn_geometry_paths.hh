@@ -11,6 +11,7 @@
 
 #include "BLI_array.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_noise.hh"
 #include "BLI_rand.hh"
 #include "BLI_span.hh"
 
@@ -99,6 +100,57 @@ struct SingleCover {
   double reference_um[count] = {};
   float2 previous[count];
 
+  /* Step and gap units keep the same packing when the core contracts. Filament 7
+   * is the angular reference, so twist and total turns still describe its orbit. */
+  float strength = 0.0f;
+  uint32_t key = 0;
+  double turns = 0.0;
+  float steps[count] = {};
+  float lift[count] = {};
+
+  float init_variation(const float amount, const int seed, const int yarn_id, const double winding)
+  {
+    strength = amount;
+    key = noise::hash(uint32_t(seed), uint32_t(yarn_id));
+    turns = winding;
+    return strength * tau * (noise::hash_to_float(key) - 0.5f);
+  }
+
+  void sample_variation(const double t)
+  {
+    /* A smooth periodic field in normalized rest length. Integer cell counts give
+     * identical endpoints and derivatives, including on a closed, transported guide.
+     * Fields with fewer than two cells stay constant on short samples. */
+    const auto field = [&](const uint32_t channel, const double cells_per_turn) {
+      const int cells = int(std::round(turns * cells_per_turn));
+      const double x = (t == 1.0 ? 0.0 : t) * cells + noise::hash_to_float(key, channel);
+      const int i = int(x);
+      const float f = float(x - i);
+      const float w = f * f * f * (f * (6.0f * f - 15.0f) + 10.0f);
+      const auto value = [&](const int k) {
+        return 2.0f * noise::hash_to_float(key, channel, uint32_t(k % std::max(cells, 1))) - 1.0f;
+      };
+      return std::lerp(value(i), value(i + 1), w);
+    };
+    /* Specify five positive neighbor spacings instead of moving strands
+     * independently across one another. The inner row can slide under the outer. */
+    const float spread = 0.065f + 0.075f * field(0, 1.25);
+    const auto spacing = [&](const uint32_t channel) {
+      return 1.0f + strength * (spread + 0.04f * field(channel, 2.15));
+    };
+    const float slide = 0.34f * strength * field(1, 0.83);
+    const float half = 0.5f * spacing(2);
+    steps[2] = slide - half;
+    steps[3] = slide + half;
+    steps[1] = steps[2] - spacing(3);
+    steps[4] = steps[3] + spacing(4);
+    steps[5] = -spacing(5);
+    steps[6] = spacing(6);
+    for (int j = 1; j < count; j++) {
+      lift[j] = (j <= 4 ? 0.26f : 0.38f) * strength * field(6 + j, 1.75);
+    }
+  }
+
   bool layout(const Bundle &bundle,
               const float angle,
               Section &section,
@@ -123,18 +175,21 @@ struct SingleCover {
     };
     const float inner_step = angular_step(inner);
     const float outer_step = angular_step(outer);
-    if (!(1.5f * inner_step < 0.25f * tau && outer_step < 0.25f * tau)) {
-      error = "Bundle spans more than half the core. Reduce spread or wraps per meter";
-      return false;
-    }
-
     float2 lo(-0.5f * bundle.core_diameter), hi(0.5f * bundle.core_diameter);
     centers[0] = float2(0.0f);
     for (int j = 1; j < count; j++) {
-      const float radius = j <= 4 ? inner : outer;
-      const float offset = j <= 4 ? (j - 2.5f) * inner_step :
-                           j == 7 ? 0.0f :
-                                    (j == 5 ? -outer_step : outer_step);
+      float radius = j <= 4 ? inner : outer;
+      float offset = j <= 4 ? (j - 2.5f) * inner_step :
+                     j == 7 ? 0.0f :
+                              (j == 5 ? -outer_step : outer_step);
+      if (strength > 0.0f) {
+        radius += section.gap * lift[j];
+        offset = steps[j] * (j <= 4 ? inner_step : outer_step);
+      }
+      if (!(std::abs(offset) < 0.25f * tau)) {
+        error = "Bundle exceeds half the core. Reduce spread, variation or wraps per meter";
+        return false;
+      }
       const float a = angle + offset;
       const float2 p = radius * float2(std::cos(a), std::sin(a));
       centers[j] = p;
@@ -391,6 +446,9 @@ inline bool build_yarn_paths(const Span<float3> axis,
       }
     }
     const float angle = phase + rotations[i];
+    if (single_cover && single_cover->strength > 0.0f) {
+      single_cover->sample_variation(double(i) / double(axis.size() - 1));
+    }
     const bool placed = single_cover ?
                             single_cover->place(bundle, angle, i == 0, section, centers, error) :
                             yarn_paths::shape_section(

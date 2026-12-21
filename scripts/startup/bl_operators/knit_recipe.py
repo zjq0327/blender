@@ -337,8 +337,10 @@ def commit_paint(context, obj, pixels):
     return fresh
 
 
-def rebuild(context, objects, data=None, scope='all'):
+def rebuild(context, objects, data=None, scope='all', *, density=None):
     """Transactional copy-on-write. Exercise the full SCY branch before accepting the batch."""
+    if density is not None and (len(objects) != 1 or scope != 'fiber'):
+        raise ValueError("密度只适用于当前布片")
     state, allocated = [], []
     try:
         for obj in objects:
@@ -350,6 +352,9 @@ def rebuild(context, objects, data=None, scope='all'):
             group = old.copy()
             allocated.append((bpy.data.node_groups, group))
             install(mod, group, saved)
+            if density is not None:
+                from .knit_daily import set_grid
+                set_grid(mod, density)
             if data is not None:
                 if scope in ('all', 'knit'):
                     old_recipe = read_recipe(mod)
@@ -375,14 +380,18 @@ def rebuild(context, objects, data=None, scope='all'):
                                 fresh.materials[i] = current
                 configure(mod, data, scope)
             update_proxy(mod, context.scene)
+            put(mod, field.PREVIEW, False)
             set_view(mod, "FULL")
             validate(context, obj)
             set_view(mod, mode)
+            put(mod, field.PREVIEW, saved[group.interface.items_tree[field.PREVIEW].identifier])
             validate(context, obj)
     except Exception:
         for obj, group, mesh, saved, mode in reversed(state):
             obj.data = mesh
             install(field.modifier(obj), group, saved)
+        # Clear warnings and cached geometry left by the rejected dependency graph.
+        context.view_layer.update()
         for collection, item in allocated:
             if not item.users:
                 collection.remove(item)

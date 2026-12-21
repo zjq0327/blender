@@ -86,7 +86,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Signed turns per guide unless the guide provides twist_turns_per_mm")
       .available(!covered);
   b.add_input<decl::Float>("Phase"_ustr).subtype(PROP_ANGLE).default_value(0.0f);
-  b.add_input<decl::Int>("Seed"_ustr).default_value(73).available(!covered);
+  b.add_input<decl::Int>("Seed"_ustr).default_value(73).available(!covered || scy);
   b.add_input<decl::Float>("Length (µm)"_ustr)
       .default_value(200.0f)
       .min(0.001f)
@@ -159,6 +159,14 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(false)
       .description("Vary core diameter with local axial stretch and refit the seven wraps. "
                    "The supplied core diameter refers to the relaxed axis")
+      .available(scy);
+  b.add_input<decl::Float>("Wrap Variation"_ustr)
+      .subtype(PROP_FACTOR)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(1.0f)
+      .description("Vary the start angle per yarn and the packing along the relaxed core. "
+                   "Seed and yarn ID select a repeatable pattern. Zero keeps the regular 4+3 rows")
       .available(scy);
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .description("Compatibility output using Filament Geometry and the Sides input");
@@ -635,7 +643,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   const float gap_um = by_width ? 1.0f : params.extract_input<float>("Gap (µm)"_ustr);
   const float turns = covered ? 0.0f : params.extract_input<float>("Turns"_ustr);
   const float phase = params.extract_input<float>("Phase"_ustr);
-  const int seed = covered ? 0 : params.extract_input<int>("Seed"_ustr);
+  const int seed = covered && !scy ? 0 : params.extract_input<int>("Seed"_ustr);
+  const float variation = scy ? params.extract_input<float>("Wrap Variation"_ustr) : 0.0f;
   const float length_um = params.extract_input<float>("Length (µm)"_ustr);
   const float bend = params.extract_input<float>("Bend"_ustr);
   const int segments = params.extract_input<int>("Segments"_ustr);
@@ -657,6 +666,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   float core_d = covered ? params.extract_input<float>("Core Diameter (µm)"_ustr) : 0;
   const float spread = scy ? params.extract_input<float>("Bundle Spread"_ustr) : 1.0f;
   const float wraps_per_meter = scy ? params.extract_input<float>("Wraps per Meter"_ustr) : 0.0f;
+  if (!(variation >= 0.0f && variation <= 1.0f)) {
+    fail(TIP_("Wrap Variation must be between zero and one"));
+    return;
+  }
   if (scy && (!(wraps_per_meter > 0) || !std::isfinite(wraps_per_meter))) {
     fail(TIP_("Wraps per Meter must be finite and positive"));
     return;
@@ -846,6 +859,11 @@ static void node_geo_exec(GeoNodeExecParams params)
       fail(TIP_("Each guide needs a distinct yarn_id"));
       return;
     }
+    float guide_phase = phase;
+    if (variation > 0.0f) {
+      guide_phase += profile.single_cover->init_variation(
+          variation, seed, profile.id, std::abs(profile.total_turns));
+    }
     MutableSpan<float3> positions = paths.positions_for_write().slice(row * count * samples,
                                                                       count * samples);
     if (!build_yarn_paths(axis,
@@ -855,7 +873,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                           profile.sections,
                           scy ? &*profile.single_cover : nullptr,
                           profile.rotations,
-                          phase,
+                          guide_phase,
                           int(packing),
                           seed,
                           positions,
@@ -874,7 +892,7 @@ static void node_geo_exec(GeoNodeExecParams params)
         path.last() = path.first();
       }
     }
-    profile.write_attributes(paths, strands, phase, guide);
+    profile.write_attributes(paths, strands, guide_phase, guide);
     if (covered) {
       wrap_length += measure_covered(paths, strands, profile, bundle, wrap_rest);
     }

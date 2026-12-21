@@ -65,6 +65,11 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Reject guides if their circular preview tubes touch. Disable to let downstream "
           "filaments determine clearance independently");
+  b.add_input<decl::Float>("Loop Lobe Scale"_ustr)
+      .default_value(1.0f)
+      .min(0.85f)
+      .max(1.15f)
+      .description("Adjust lateral bend of the loop legs without changing the stitch pitch");
   b.add_output<decl::Geometry>("Curve"_ustr)
       .description("One continuous open spline per course, with s0_um measured from its start");
   b.add_output<decl::Geometry>("Mesh"_ustr)
@@ -103,13 +108,16 @@ struct Stitch {
   double lobe;
   double depth;
 
-  Stitch(const double pitch_um, const double spacing_um, const double stretch)
+  Stitch(const double pitch_um,
+         const double spacing_um,
+         const double stretch,
+         const double lobe_scale)
   {
     const double t = stretch / 30.0;
     pitch = pitch_um * (1.0 + stretch / 100.0);
     spacing = spacing_um * (380.0 - 30.0 * t) / 380.0;
     height = spacing_um * (580.0 - 40.0 * t) / 380.0;
-    lobe = pitch_um * (0.22 + 0.02 * t);
+    lobe = pitch_um * (0.22 + 0.02 * t) * lobe_scale;
     depth = pitch_um * 0.15;
   }
 
@@ -147,6 +155,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   const int rows = params.extract_input<int>("Rows"_ustr);
   const bool need_mesh = params.output_is_required("Mesh"_ustr);
   const bool require_clear = params.extract_input<bool>("Require Clear Preview"_ustr);
+  const float lobe_scale = params.extract_input<float>("Loop Lobe Scale"_ustr);
   const bool check_preview = require_clear || need_mesh ||
                              params.output_is_required("Min Gap (µm)"_ustr) ||
                              params.output_is_required("Min Bend Radius (µm)"_ustr) ||
@@ -161,6 +170,10 @@ static void node_geo_exec(GeoNodeExecParams params)
       !(stretch >= 0 && stretch <= 30))
   {
     fail(TIP_("Use finite positive dimensions and a stretch between 0 and 30 percent"));
+    return;
+  }
+  if (!(lobe_scale >= 0.85f && lobe_scale <= 1.15f)) {
+    fail(TIP_("Use a loop lobe scale between 0.85 and 1.15"));
     return;
   }
   if (segments < 32 || segments > 1024 || (need_mesh && (sides < 8 || sides > 128))) {
@@ -182,8 +195,8 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   const Scene *scene = DEG_get_input_scene(params.depsgraph());
   const double um_per_bu = 1e6 * (scene->unit.system ? scene->unit.scale_length : 1.0f);
-  const Stitch rest(pitch, spacing, 0);
-  const Stitch current(pitch, spacing, stretch);
+  const Stitch rest(pitch, spacing, 0, lobe_scale);
+  const Stitch current(pitch, spacing, stretch, lobe_scale);
   /* Cache a single repeat. A stitch shares its last sample with the next one, so
    * no coincident edges, caps or reference-length resets occur inside a course. */
   Array<double3> repeat(segments + 1);

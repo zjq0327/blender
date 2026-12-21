@@ -229,7 +229,7 @@ class VIEW3D_PT_knit_paint(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Knit'
-    bl_label = "Stocking Studio"
+    bl_label = "日常制作   ·   Stocking Studio"
 
     @classmethod
     def poll(cls, context):
@@ -246,12 +246,6 @@ class VIEW3D_PT_knit_paint(Panel):
                     icon='MESH_GRID')
         if not mod:
             return
-        info = layout.box().column(align=True)
-        for label, data, icon in zip(("皮肤", "纱线", "芯丝"), bindings(mod),
-                                     ('OUTLINER_OB_MESH', 'MATERIAL', 'MATERIAL')):
-            if data or label != "芯丝":
-                info.label(text=label + "   " + (data.name if data else "未直接绑定"), icon=icon)
-
         group = mod.node_group
         items = group.interface.items_tree
         surface = _node(group, 'GeometryNodeKnitSurfaceGeometry')
@@ -266,12 +260,15 @@ class VIEW3D_PT_knit_paint(Panel):
 
         from .knit_workflow import draw_views
         draw_views(layout, mod)
+        from . import knit_daily
+        knit_daily.draw(layout, mod)
         limit = field.control(mod, field.LIMIT)
         image = field.control(mod, field.MAP).value
         active = free or field.control(mod, field.APPLY).value
-        layout.prop(limit, "value", text="拉伸上限 %", slider=True)
+        stretch = layout.box().column(align=True)
         if not free:
-            layout.prop(field.control(mod, field.APPLY), "value", text="应用局部拉伸")
+            stretch.prop(field.control(mod, field.APPLY), "value", text="局部拉伸")
+        stretch.prop(limit, "value", text="拉伸上限 %", slider=True)
         if mod.node_warnings:
             layout.label(text=mod.node_warnings[0].message, icon='ERROR')
         if not active or not limit.value:
@@ -281,24 +278,18 @@ class VIEW3D_PT_knit_paint(Panel):
             layout.label(text="固定绑定范围，未联动布宽", icon='INFO')
 
         wm = context.window_manager
-        brush = layout.column(align=True)
+        brush = stretch.row(align=True)
         brush.prop(wm, "knit_radius")
         brush.prop(wm, "knit_strength", slider=True)
-        brush.label(text=f"笔心目标   {limit.value * wm.knit_strength:.2f}%   ·   默认横向")
-        row = layout.row(align=True)
+        row = stretch.row(align=True)
         row.operator("object.knit_paint", text="画强度", icon='BRUSH_DATA').mode = 'STRENGTH'
         row.operator("object.knit_paint", text="画方向", icon='ORIENTATION_LOCAL').mode = 'DIRECTION'
-        row = layout.row(align=True)
+        row = stretch.row(align=True)
         row.operator("object.knit_paint", text="擦方向").mode = 'ERASE'
         reset = row.row(align=True)
         reset.enabled = image is not None
         reset.operator("object.knit_reset", text="重置方向")
-        hints = layout.column(align=True)
-        hints.label(text="Enter 确认    Esc 取消    F12 渲染")
-        if image:
-            hints.label(text=image.name, icon='PACKAGE' if image.packed_file else 'IMAGE_DATA')
-        else:
-            hints.label(text="无绘制图 · 全强度横向", icon='IMAGE_DATA')
+        stretch.label(text="Enter 确认    Esc 取消    F12 渲染")
 
         box = layout.box()
         box.operator("object.knit_measure", text="检查拉伸", icon='DRIVER_DISTANCE')

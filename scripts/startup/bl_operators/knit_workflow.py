@@ -102,6 +102,9 @@ def auto_bind(context, opt):
         regions = [(obj, None)]
     patches = knit_bind.bind(context, opt.body, regions, parameters(opt), opt.columns, opt.rows,
                              opt.offset, opt.limit, opt.uv, opt.region == 'CURSOR')
+    from . import knit_daily
+    for patch in patches:
+        knit_daily.read(patch)
     for item in context.selected_objects:
         item.select_set(False)
     for item in patches:
@@ -159,6 +162,11 @@ class OBJECT_OT_knit_workflow(Operator):
             elif act in {'MULTI', 'REBUILD', 'APPLY'}:
                 targets = [obj] if act == 'APPLY' else selected(context)
                 count = r.rebuild(context, targets, None if act == 'REBUILD' else parameters(opt), opt.scope)
+                if act != 'REBUILD':
+                    from . import knit_daily
+                    for target in targets:
+                        if target.knit_daily.columns:
+                            knit_daily.read(target)
                 self.report({'INFO'}, f"已检查 {count} 个布片的完整单丝")
             elif mod is None or not obj.is_editable:
                 raise ValueError("请选择可编辑的针织布片")
@@ -167,6 +175,8 @@ class OBJECT_OT_knit_workflow(Operator):
             elif act == 'ENABLE':
                 r.enable(obj, context.scene)
                 fill(opt, r.read_recipe(mod))
+                from . import knit_daily
+                knit_daily.read(obj)
             elif act == 'VIEW':
                 r.set_view(mod, self.key)
             elif act == 'RESET':
@@ -192,7 +202,6 @@ def draw_views(layout, mod):
     mode = r.view(mod)
     for k, label in zip(r.VIEWS, ("袜壳", "纱线", "单丝")):
         button(row, label, "VIEW", k, depress=k == mode)
-    layout.prop(r.field.control(mod, r.REFINE), "value", text="拟合绘制方向的伸长")
 
 
 class VIEW3D_MT_knit_recipes(Menu):
@@ -220,7 +229,7 @@ class KnitPanel:
 
 
 class VIEW3D_PT_knit_recipes(KnitPanel, Panel):
-    bl_label = "单丝 · 纱线 · 针织预设"
+    bl_label = "高级 · 单丝 / 纱线 / 针织"
 
     def draw(self, context):
         from . import knit_recipe as r
@@ -283,6 +292,12 @@ class VIEW3D_PT_knit_batch(KnitPanel, Panel):
         layout = self.layout
         mod = f.modifier(context.object)
         if mod and f.MAP in mod.node_group.interface.items_tree:
+            from . import knit_recipe as r
+            if r.REFINE in mod.node_group.interface.items_tree:
+                layout.prop(f.control(mod, r.REFINE), "value", text="拟合绘制方向的伸长")
+            for label, data in zip(("皮肤", "纱线", "芯丝"), r.bindings(mod)):
+                if data:
+                    layout.label(text=label + "   " + data.name)
             layout.prop(f.control(mod, f.MAP), "value", text="绘制图")
             button(layout, "清除强度和方向", "RESET")
         button(layout, "重建并检查选中布片", "REBUILD", icon='FILE_REFRESH')
