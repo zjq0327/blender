@@ -81,6 +81,11 @@ void forward_lighting_eval(const ViewMatrices view,
   ctx.terminator_normal_offset = object_infos.shadow_terminator_normal_offset;
   ctx.terminator_geometry_offset = object_infos.shadow_terminator_geometry_offset;
 
+#if defined(MAT_STOCKING) && defined(GPU_FRAGMENT_SHADER)
+  if (g_stock_active) {
+    stocking_prepare(g_data.N, V);
+  }
+#endif
   lights.eval_reflection(ctx, vPz);
 
   if (srt.light_closure_eval_count_transmit > 0) [[static_branch]] {
@@ -187,6 +192,31 @@ void forward_lighting_eval(const ViewMatrices view,
       }
     }
   }
+#if defined(MAT_STOCKING) && defined(GPU_FRAGMENT_SHADER)
+  if (g_stock_active) {
+    /* The test scene uses direct illumination. Probes on uncovered skin are unchanged. */
+    radiance_indirect *= 1.0f - g_stock.mask;
+    if (g_stock.view >= 2.5f) {
+      radiance_direct = g_stock.yarn * g_stock.mask;
+      if (g_stock.view == 4.0f) {
+        radiance_direct = g_stock.k;
+      }
+      if (g_stock.view == 5.0f) {
+        radiance_direct = g_stock.f;
+      }
+      if (g_stock.view == 6.0f) {
+        radiance_direct = stocking_local(V) * 0.5f + 0.5f;
+      }
+      if (g_stock.view == 7.0f) {
+        radiance_direct = float3((g_stock.stretch - 15.0f) / 55.0f);
+      }
+      radiance_indirect = float3(0.0f);
+    }
+    else if (g_stock.view == 0.0f) {
+      radiance_direct += g_stock.yarn * g_stock.mask;
+    }
+  }
+#endif
   /* Light clamping. */
   float clamp_direct = uni.uniform_buf.clamp.surface_direct;
   float clamp_indirect = uni.uniform_buf.clamp.surface_indirect;

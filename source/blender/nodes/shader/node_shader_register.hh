@@ -81,6 +81,7 @@ void register_node_type_sh_script();
 void register_node_type_sh_sepcolor();
 void register_node_type_sh_sepxyz();
 void register_node_type_sh_shadertorgb();
+void register_node_type_sh_stocking();
 void register_node_type_sh_squeeze();
 void register_node_type_sh_subsurface_scattering();
 void register_node_type_sh_tangent();

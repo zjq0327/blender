@@ -1032,6 +1032,13 @@ void ShaderModule::material_create_info_amend(GPUMaterial *gpumat, GPUCodegenOut
 
   if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SHADER_TO_RGBA)) {
     info.define("MAT_SHADER_TO_RGBA");
+    if (GPU_material_flag_get(gpumat, GPU_MATFLAG_STOCKING) &&
+        ELEM(pipeline_type, MAT_PIPE_DEFERRED, MAT_PIPE_FORWARD))
+    {
+      info.define("MAT_STOCKING");
+      info.sampler(slots.get_next_sampler(), ImageType::Float3D, "stocking_skin_tx", Frequency::BATCH);
+      info.sampler(slots.get_next_sampler(), ImageType::Float3D, "stocking_fiber_tx", Frequency::BATCH);
+    }
   }
   if (GPU_material_flag_get(gpumat, GPU_MATFLAG_DIFFUSE)) {
     info.define("MAT_DIFFUSE");

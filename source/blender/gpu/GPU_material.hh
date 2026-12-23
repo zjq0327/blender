@@ -98,6 +98,8 @@ enum eGPUMaterialFlag {
 
   /* Signals scene time use. */
   GPU_MATFLAG_SCENE_TIME = (1 << 25),
+  /* Per-light plain weave evaluation, restricted to EEVEE hybrid/forward materials. */
+  GPU_MATFLAG_STOCKING = (1 << 26),
 
   /* Tells the render engine the material was just compiled or updated. */
   GPU_MATFLAG_UPDATED = (1 << 29),

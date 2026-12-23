@@ -140,6 +140,7 @@
 #define SH_NODE_BSDF_YARN 720
 #define SH_NODE_BSDF_FILAMENT 721
 #define SH_NODE_BSDF_THREAD 722
+#define SH_NODE_STOCKING 723
 
 /** \} */
 

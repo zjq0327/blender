@@ -375,10 +375,14 @@ class MaterialModule {
 
   Vector<GPUMaterialTexture *> texture_loading_queue_;
 
+  gpu::Texture *stocking_skin_tx_ = nullptr;
+  gpu::Texture *stocking_fiber_tx_ = nullptr;
+
  public:
   MaterialModule(Instance &inst);
   ~MaterialModule();
 
+  void bind_stocking_tables(PassMain::Sub &pass);
   void begin_sync();
   void end_sync();
 

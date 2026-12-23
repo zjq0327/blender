@@ -6,7 +6,10 @@
  * \ingroup eevee
  */
 
+#include "BLI_fileops.h"
+#include "BLI_path_utils.hh"
 #include "BLI_time.h"
+#include "BKE_appdir.hh"
 #include "DNA_material_types.h"
 
 #include "BKE_lib_id.hh"
@@ -101,6 +104,8 @@ MaterialModule::MaterialModule(Instance &inst) : inst_(inst)
 
 MaterialModule::~MaterialModule()
 {
+  GPU_TEXTURE_FREE_SAFE(stocking_skin_tx_);
+  GPU_TEXTURE_FREE_SAFE(stocking_fiber_tx_);
   BKE_id_free(nullptr, metallic_mat);
   BKE_id_free(nullptr, diffuse_mat);
   BKE_id_free(nullptr, default_surface);
@@ -210,6 +215,57 @@ void MaterialModule::end_sync()
   texture_loading_queue_.clear();
 }
 
+/* Both tables are shared by the EEVEE material passes of one instance. The DDS
+ * contract is DX10 little-endian, one tightly packed 160 x 160 x 12 RGBA16F volume.
+ * A diagnostic texture makes missing/invalid resources obvious in the viewport. */
+static gpu::Texture *stocking_load_volume(const char *filename)
+{
+  const char *dir = BLI_getenv("THREAD_LUT_DIR");
+  char path[FILE_MAX];
+  BLI_path_join(path, sizeof(path), dir && dir[0] ? dir : BKE_appdir_program_dir(), filename);
+  FILE *file = BLI_fopen(path, "rb");
+  uint32_t header[37] = {};
+  const int count = 160 * 160 * 12 * 4;
+  Array<uint16_t> data(count);
+  const bool valid = file && fread(header, sizeof(header), 1, file) == 1 &&
+                     header[0] == 0x20534444u && header[1] == 124 &&
+                     header[3] == 160 && header[4] == 160 && header[6] == 12 &&
+                     header[7] <= 1 && header[21] == 0x30315844u && header[32] == 10 &&
+                     header[33] == 4 && header[35] == 1 &&
+                     fread(data.data(), sizeof(uint16_t), count, file) == count &&
+                     fgetc(file) == EOF;
+  if (file) {
+    fclose(file);
+  }
+  if (!valid) {
+    fprintf(stderr, "Stocking: missing or invalid RGBA16F DDS volume: %s\n", path);
+    const float bad[4] = {1.0f, 0.0f, 1.0f, 0.0f};
+    return GPU_texture_create_3d(filename, 1, 1, 1, 1, gpu::TextureFormat::SFLOAT_16_16_16_16,
+                                 GPU_TEXTURE_USAGE_SHADER_READ, bad);
+  }
+  gpu::Texture *texture = GPU_texture_create_3d(filename,
+                                               160,
+                                               160,
+                                               12,
+                                               1,
+                                               gpu::TextureFormat::SFLOAT_16_16_16_16,
+                                               GPU_TEXTURE_USAGE_SHADER_READ,
+                                               nullptr);
+  GPU_texture_update(texture, GPU_DATA_HALF_FLOAT, data.data());
+  return texture;
+}
+
+void MaterialModule::bind_stocking_tables(PassMain::Sub &pass)
+{
+  if (stocking_skin_tx_ == nullptr) {
+    stocking_skin_tx_ = stocking_load_volume("Kskin.dds");
+    stocking_fiber_tx_ = stocking_load_volume("Fyarn.dds");
+  }
+  const GPUSamplerState linear = {GPU_SAMPLER_FILTERING_LINEAR};
+  pass.bind_texture("stocking_skin_tx", stocking_skin_tx_, linear);
+  pass.bind_texture("stocking_fiber_tx", stocking_fiber_tx_, linear);
+}
+
 MaterialPass MaterialModule::material_pass_get(Object *ob,
                                                blender::Material *blender_mat,
                                                eMaterialPipeline pipeline_type,
@@ -301,6 +357,11 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
       matpass.sub_pass = &shader_sub->sub(GPU_material_get_name(matpass.gpumat));
       matpass.sub_pass->material_set(
           *inst_.manager, matpass.gpumat, true, inst_.anisotropic_filtering);
+      if (ELEM(pipeline_type, MAT_PIPE_DEFERRED, MAT_PIPE_FORWARD) &&
+          GPU_material_flag_get(matpass.gpumat, GPU_MATFLAG_STOCKING))
+      {
+        bind_stocking_tables(*matpass.sub_pass);
+      }
     }
     else {
       matpass.sub_pass = nullptr;

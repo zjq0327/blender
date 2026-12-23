@@ -9,6 +9,7 @@
 #include "eevee_light_lib.bsl.hh"
 #include "eevee_shadow.bsl.hh"
 #include "eevee_shadow_tracing.bsl.hh"
+#include "eevee_stocking_lib.glsl"
 #include "eevee_thickness_lib.bsl.hh"
 #include "gpu_shader_utildefines_lib.glsl"
 
@@ -168,6 +169,21 @@ template<bool is_transmission> struct EvalCtx {
 
     [[resource_table]] const UtilityTexture &util = srt.utility_tx;
     const auto &util_tx = util.utility_tx;
+#if defined(MAT_STOCKING) && defined(GPU_FRAGMENT_SHADER)
+    if (g_stock_active) {
+      StockingPair pair = stocking_lookup(lv.L);
+      if (!is_transmission) {
+        /* Light LTC includes the Lambert 1/pi factor. Remove it exactly once for F. */
+        float projected = light_ltc(util_tx, light, g_stock.normal, V, lv,
+                                    eevee::lut::ltc::identity(), light_shape_vertices);
+        float flux = M_PI * projected * attenuation * shadow * power_get(light, LIGHT_DIFFUSE);
+        g_stock.yarn += flux * light.color * pair.fiber;
+        g_stock.k = pair.skin;
+        g_stock.f = pair.fiber;
+      }
+      light.color *= mix(float3(1.0f), pair.skin, g_stock.mask);
+    }
+#endif
 
     for (uint i = 0u; i < 3; i++) [[unroll]] {
       if (is_transmission) [[static_branch]] {
